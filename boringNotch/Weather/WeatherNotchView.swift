@@ -31,8 +31,8 @@ public struct WeatherNotchView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 14)
-        .padding(.top, 2)
-        .padding(.bottom, 6)
+        .padding(.top, 6)
+        .padding(.bottom, 7)
         .onAppear {
             Task {
                 await weatherService.fetchWeatherIfNeeded()

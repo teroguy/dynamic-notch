@@ -10,12 +10,6 @@ import SwiftUI
 public struct WeatherNotchView: View {
     @ObservedObject var weatherService = WeatherService.shared
     @State private var isRefreshing: Bool = false
-    @State private var forecastMode: ForecastMode = .hourly
-
-    private enum ForecastMode {
-        case hourly
-        case daily
-    }
 
     public init() {}
 
@@ -29,7 +23,7 @@ public struct WeatherNotchView: View {
                 errorView
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, 14)
         .padding(.top, 4)
         .padding(.bottom, 6)
@@ -43,34 +37,32 @@ public struct WeatherNotchView: View {
     // MARK: - Main Content
     @ViewBuilder
     private func contentView(weather: WeatherData) -> some View {
-        VStack(spacing: 7) {
-            // Top Row: Hero Card (Left) + 2x2 Metrics (Right)
-            HStack(spacing: 7) {
-                heroCard(weather: weather)
-                    .frame(width: 215)
+        HStack(alignment: .top, spacing: 10) {
+            // Left Hero Card
+            heroCard(weather: weather)
+                .frame(width: 185)
 
+            // Right Column: 2x2 Metrics + Hourly Forecast
+            VStack(spacing: 5) {
                 metricsGrid(weather: weather)
-                    .frame(maxWidth: .infinity)
+                hourlyForecastCard(hourly: weather.hourly)
             }
-            .frame(height: 82)
-
-            // Bottom Row: Full-width Forecast Card
-            forecastCard(weather: weather)
-                .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity)
         }
+        .frame(height: 108)
     }
 
-    // MARK: - Top Hero Card
+    // MARK: - Left Hero Card
     private func heroCard(weather: WeatherData) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            // City Header with Location Pin and Refresh Button
+        VStack(alignment: .leading, spacing: 2) {
+            // City Header with Pin & Refresh
             HStack(spacing: 4) {
                 Image(systemName: "location.fill")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundColor(Color(red: 0.35, green: 0.65, blue: 0.95))
 
                 Text(weatherService.detectedCity.isEmpty ? weather.cityName : weatherService.detectedCity)
-                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .font(.system(size: 12.5, weight: .bold, design: .rounded))
                     .foregroundColor(.white)
                     .lineLimit(1)
 
@@ -94,41 +86,43 @@ public struct WeatherNotchView: View {
                 .help("Обновить погоду")
             }
 
-            // Temp + Icon + Condition
-            HStack(alignment: .center, spacing: 6) {
+            Spacer(minLength: 0)
+
+            // Temp + Icon
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(formatTemp(weather.current.temperature))
-                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
                     .foregroundColor(.white)
 
                 Image(systemName: weather.current.symbolName)
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(.system(size: 22, weight: .semibold))
                     .symbolRenderingMode(.multicolor)
                     .foregroundColor(weather.current.conditionColor)
                     .shadow(color: weather.current.conditionColor.opacity(0.3), radius: 5, y: 1)
-
-                Text(weather.current.conditionText)
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundColor(.white.opacity(0.9))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-
-                Spacer(minLength: 0)
             }
 
+            // Condition Text
+            Text(weather.current.conditionText)
+                .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                .foregroundColor(.white.opacity(0.9))
+                .lineLimit(1)
+
+            Spacer(minLength: 0)
+
             // High / Low & Feels like
-            HStack(spacing: 5) {
-                Text("Ощущ. \(formatTemp(weather.current.apparentTemperature))")
-                    .foregroundColor(.gray.opacity(0.85))
-
-                Text("•")
-                    .foregroundColor(.gray.opacity(0.4))
-
-                HStack(spacing: 3) {
+            HStack(spacing: 4) {
+                HStack(spacing: 2) {
                     Text("↑\(formatTemp(weather.current.highTemperature))")
                         .foregroundColor(.white.opacity(0.85))
                     Text("↓\(formatTemp(weather.current.lowTemperature))")
                         .foregroundColor(.gray.opacity(0.85))
                 }
+
+                Text("•")
+                    .foregroundColor(.gray.opacity(0.4))
+
+                Text("Ощущ. \(formatTemp(weather.current.apparentTemperature))")
+                    .foregroundColor(.gray.opacity(0.85))
             }
             .font(.system(size: 9.5, weight: .medium, design: .rounded))
         }
@@ -143,8 +137,8 @@ public struct WeatherNotchView: View {
 
     // MARK: - Metrics Grid (2x2)
     private func metricsGrid(weather: WeatherData) -> some View {
-        VStack(spacing: 5) {
-            HStack(spacing: 5) {
+        VStack(spacing: 4) {
+            HStack(spacing: 4) {
                 metricPill(
                     icon: "humidity.fill",
                     iconColor: Color(red: 0.35, green: 0.65, blue: 0.95),
@@ -160,7 +154,7 @@ public struct WeatherNotchView: View {
                 )
             }
 
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 metricPill(
                     icon: "gauge.with.needle.fill",
                     iconColor: Color(red: 0.95, green: 0.65, blue: 0.3),
@@ -176,24 +170,23 @@ public struct WeatherNotchView: View {
                 )
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func metricPill(icon: String, iconColor: Color, title: String, value: String) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 10, weight: .semibold))
                 .foregroundColor(iconColor)
-                .frame(width: 14)
+                .frame(width: 13)
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 0.5) {
                 Text(title)
-                    .font(.system(size: 9, weight: .medium, design: .rounded))
+                    .font(.system(size: 8.5, weight: .medium, design: .rounded))
                     .foregroundColor(.gray)
                     .lineLimit(1)
 
                 Text(value)
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
                     .foregroundColor(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
@@ -201,156 +194,75 @@ public struct WeatherNotchView: View {
 
             Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(Color.white.opacity(0.05))
         )
     }
 
-    // MARK: - Full-width Forecast Card
-    private func forecastCard(weather: WeatherData) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            // Header with Mode Toggle & Data Source
+    // MARK: - Hourly Forecast Card
+    private func hourlyForecastCard(hourly: [HourlyForecastItem]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
             HStack {
-                HStack(spacing: 3) {
-                    Button(action: {
-                        withAnimation(.easeInOut(duration: 0.2)) { forecastMode = .hourly }
-                    }) {
-                        Text("По часам")
-                            .font(.system(size: 9.5, weight: forecastMode == .hourly ? .bold : .medium, design: .rounded))
-                            .foregroundColor(forecastMode == .hourly ? .white : .gray)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
-                            .background(
-                                Capsule().fill(forecastMode == .hourly ? Color.white.opacity(0.12) : Color.clear)
-                            )
-                    }
-                    .buttonStyle(PlainButtonStyle())
-
-                    Button(action: {
-                        withAnimation(.easeInOut(duration: 0.2)) { forecastMode = .daily }
-                    }) {
-                        Text("На 10 дней")
-                            .font(.system(size: 9.5, weight: forecastMode == .daily ? .bold : .medium, design: .rounded))
-                            .foregroundColor(forecastMode == .daily ? .white : .gray)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
-                            .background(
-                                Capsule().fill(forecastMode == .daily ? Color.white.opacity(0.12) : Color.clear)
-                            )
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                }
+                Text("Почасовой прогноз")
+                    .font(.system(size: 9, weight: .semibold, design: .rounded))
+                    .foregroundColor(.gray)
 
                 Spacer()
 
                 if let source = weatherService.weather?.dataSource {
                     Text(source)
-                        .font(.system(size: 9, weight: .regular, design: .rounded))
-                        .foregroundColor(.gray.opacity(0.6))
+                        .font(.system(size: 8.5, weight: .regular, design: .rounded))
+                        .foregroundColor(.gray.opacity(0.55))
                 }
             }
 
-            // Forecast Strip
-            if forecastMode == .hourly {
-                hourlyForecastRow(hourly: weather.hourly)
-            } else {
-                dailyForecastRow(daily: weather.daily)
-            }
-        }
-        .padding(8)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.white.opacity(0.04))
-        )
-    }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(Array(hourly.prefix(12).enumerated()), id: \.element.id) { index, item in
+                        VStack(spacing: 1.5) {
+                            Text(index == 0 ? "Сейчас" : item.hourText)
+                                .font(.system(size: 8.5, weight: index == 0 ? .bold : .medium, design: .rounded))
+                                .foregroundColor(index == 0 ? .white : .gray)
 
-    // MARK: - Hourly Row
-    private func hourlyForecastRow(hourly: [HourlyForecastItem]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 5) {
-                ForEach(Array(hourly.prefix(16).enumerated()), id: \.element.id) { index, item in
-                    VStack(spacing: 2) {
-                        Text(index == 0 ? "Сейчас" : item.hourText)
-                            .font(.system(size: 9, weight: index == 0 ? .bold : .medium, design: .rounded))
-                            .foregroundColor(index == 0 ? .white : .gray)
+                            Image(systemName: item.symbolName)
+                                .font(.system(size: 12, weight: .semibold))
+                                .symbolRenderingMode(.multicolor)
+                                .foregroundColor(item.conditionColor)
+                                .frame(height: 13)
 
-                        Image(systemName: item.symbolName)
-                            .font(.system(size: 13, weight: .semibold))
-                            .symbolRenderingMode(.multicolor)
-                            .foregroundColor(item.conditionColor)
-                            .frame(height: 15)
-
-                        Text(formatTemp(item.temperature))
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundColor(.white)
-
-                        if item.precipitationChance > 15 {
-                            Text("\(Int(round(item.precipitationChance)))%")
-                                .font(.system(size: 8, weight: .bold, design: .monospaced))
-                                .foregroundColor(Color(red: 0.4, green: 0.7, blue: 1.0))
-                        } else {
-                            Text(" ")
-                                .font(.system(size: 8))
-                        }
-                    }
-                    .frame(width: 45)
-                    .padding(.vertical, 3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(index == 0 ? Color.white.opacity(0.10) : Color.white.opacity(0.03))
-                    )
-                }
-            }
-        }
-    }
-
-    // MARK: - Daily Row
-    private func dailyForecastRow(daily: [DailyForecastItem]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 5) {
-                ForEach(Array(daily.prefix(10).enumerated()), id: \.element.id) { index, item in
-                    VStack(spacing: 2) {
-                        Text(index == 0 ? "Сегодня" : item.dayName)
-                            .font(.system(size: 9, weight: index == 0 ? .bold : .medium, design: .rounded))
-                            .foregroundColor(index == 0 ? .white : .gray)
-
-                        Image(systemName: item.symbolName)
-                            .font(.system(size: 13, weight: .semibold))
-                            .symbolRenderingMode(.multicolor)
-                            .foregroundColor(item.conditionColor)
-                            .frame(height: 15)
-
-                        HStack(spacing: 2) {
-                            Text(formatTemp(item.maxTemp))
+                            Text(formatTemp(item.temperature))
                                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                                 .foregroundColor(.white)
-                            Text(formatTemp(item.minTemp))
-                                .font(.system(size: 9, weight: .regular, design: .rounded))
-                                .foregroundColor(.gray)
-                        }
 
-                        if item.precipitationChance > 15 {
-                            Text("\(Int(round(item.precipitationChance)))%")
-                                .font(.system(size: 8, weight: .bold, design: .monospaced))
-                                .foregroundColor(Color(red: 0.4, green: 0.7, blue: 1.0))
-                        } else {
-                            Text(" ")
-                                .font(.system(size: 8))
+                            if item.precipitationChance > 15 {
+                                Text("\(Int(round(item.precipitationChance)))%")
+                                    .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                                    .foregroundColor(Color(red: 0.4, green: 0.7, blue: 1.0))
+                            } else {
+                                Text(" ")
+                                    .font(.system(size: 7.5))
+                            }
                         }
+                        .frame(width: 42)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(index == 0 ? Color.white.opacity(0.10) : Color.white.opacity(0.03))
+                        )
                     }
-                    .frame(width: 52)
-                    .padding(.vertical, 3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(index == 0 ? Color.white.opacity(0.10) : Color.white.opacity(0.03))
-                    )
                 }
             }
         }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.white.opacity(0.04))
+        )
     }
 
     // MARK: - Loading View
@@ -365,6 +277,7 @@ public struct WeatherNotchView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(height: 108)
     }
 
     // MARK: - Error View
@@ -387,6 +300,7 @@ public struct WeatherNotchView: View {
             .buttonStyle(BorderedButtonStyle())
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(height: 108)
     }
 
     private func formatTemp(_ temp: Double) -> String {

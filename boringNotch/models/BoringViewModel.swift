@@ -261,6 +261,9 @@ class BoringViewModel: NSObject, ObservableObject {
         case .calendar:
             width = 520
             height = 205
+        case .weather:
+            width = 520
+            height = 215
         case .shelf:
             width = 520
             height = 168
@@ -310,7 +313,7 @@ class BoringViewModel: NSObject, ObservableObject {
         // Only reset tab to home if not in agents or calendar to prevent conflicting mid-air view swapping
         if !ShelfStateViewModel.shared.isEmpty && Defaults[.openShelfByDefault] {
             coordinator.currentView = .shelf
-        } else if !coordinator.openLastTabByDefault && coordinator.currentView != .agents && coordinator.currentView != .calendar {
+        } else if !coordinator.openLastTabByDefault && coordinator.currentView != .agents && coordinator.currentView != .calendar && coordinator.currentView != .weather {
             coordinator.currentView = .home
         }
     }

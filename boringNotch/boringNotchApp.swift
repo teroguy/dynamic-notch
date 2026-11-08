@@ -445,6 +445,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         MouseAccelerationService.shared.start()
         MouseScrollService.shared.start()
         _ = YandexMusicService.shared
+        _ = WeatherService.shared
     }
 
     func playWelcomeSound() {

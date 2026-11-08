@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		WTBF000000000000000A1000 /* WeatherModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = WTFR000000000000000A1000 /* WeatherModels.swift */; };
+		WTBF000000000000000A1001 /* WeatherService.swift in Sources */ = {isa = PBXBuildFile; fileRef = WTFR000000000000000A1001 /* WeatherService.swift */; };
+		WTBF000000000000000A1002 /* WeatherNotchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = WTFR000000000000000A1002 /* WeatherNotchView.swift */; };
 		YMBF000000000000000A1000 /* YandexMusicService.swift in Sources */ = {isa = PBXBuildFile; fileRef = YMFR000000000000000A1000 /* YandexMusicService.swift */; };
 		MSBF000000000000000A1000 /* ScrollWheelMath.swift in Sources */ = {isa = PBXBuildFile; fileRef = MSFR000000000000000A1000 /* ScrollWheelMath.swift */; };
 		MSBF000000000000000A1001 /* MouseScrollService.swift in Sources */ = {isa = PBXBuildFile; fileRef = MSFR000000000000000A1001 /* MouseScrollService.swift */; };
@@ -195,6 +198,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		WTFR000000000000000A1000 /* WeatherModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherModels.swift; sourceTree = "<group>"; };
+		WTFR000000000000000A1001 /* WeatherService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherService.swift; sourceTree = "<group>"; };
+		WTFR000000000000000A1002 /* WeatherNotchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherNotchView.swift; sourceTree = "<group>"; };
 		YMFR000000000000000A1000 /* YandexMusicService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YandexMusicService.swift; sourceTree = "<group>"; };
 		MSFR000000000000000A1000 /* ScrollWheelMath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrollWheelMath.swift; sourceTree = "<group>"; };
 		MSFR000000000000000A1001 /* MouseScrollService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MouseScrollService.swift; sourceTree = "<group>"; };
@@ -385,6 +391,16 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		WTGRP00000000000000A1000 /* Weather */ = {
+			isa = PBXGroup;
+			children = (
+				WTFR000000000000000A1000 /* WeatherModels.swift */,
+				WTFR000000000000000A1001 /* WeatherService.swift */,
+				WTFR000000000000000A1002 /* WeatherNotchView.swift */,
+			);
+			path = Weather;
+			sourceTree = "<group>";
+		};
 		MSGRP00000000000000A1000 /* Mouse */ = {
 			isa = PBXGroup;
 			children = (
@@ -617,6 +633,7 @@
 		14CEF4142C5CAED300855D72 /* boringNotch */ = {
 			isa = PBXGroup;
 			children = (
+				WTGRP00000000000000A1000 /* Weather */,
 				BNGRP09E48844055EB4725BC /* Agents */,
 				MSGRP00000000000000A1000 /* Mouse */,
 				11F748672EC9AC9600F841DB /* XPCHelperClient */,
@@ -963,6 +980,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				WTBF000000000000000A1000 /* WeatherModels.swift in Sources */,
+				WTBF000000000000000A1001 /* WeatherService.swift in Sources */,
+				WTBF000000000000000A1002 /* WeatherNotchView.swift in Sources */,
 				YMBF000000000000000A1000 /* YandexMusicService.swift in Sources */,
 				BNMB00D2111567CF794C92AB /* AudioOutputDeviceManager.swift in Sources */,
 				BNMB01054B037C041F42FEA8 /* AppVolumeMixerManager.swift in Sources */,

@@ -18,6 +18,7 @@ struct TabModel: Identifiable, Equatable {
 let tabs = [
     TabModel(label: "Music", icon: "play.fill", view: .home),
     TabModel(label: "Calendar", icon: "calendar", view: .calendar),
+    TabModel(label: "Weather", icon: "cloud.sun.fill", view: .weather),
     TabModel(label: "Shelf", icon: "tray.fill", view: .shelf),
     TabModel(label: "Agents", icon: "sparkles", view: .agents)
 ]

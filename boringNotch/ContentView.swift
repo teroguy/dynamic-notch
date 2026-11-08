@@ -409,6 +409,8 @@ struct ContentView: View {
                         NotchHomeView(albumArtNamespace: albumArtNamespace)
                     case .calendar:
                         CalendarFullView()
+                    case .weather:
+                        WeatherNotchView()
                     case .shelf:
                         ShelfView()
                     case .agents:

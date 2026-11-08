@@ -29,7 +29,7 @@ public struct WeatherNotchView: View {
                 errorView
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, 14)
         .padding(.top, 2)
         .padding(.bottom, 6)
@@ -52,12 +52,13 @@ public struct WeatherNotchView: View {
                 metricsGrid(weather: weather)
                     .frame(maxWidth: .infinity)
             }
-            .frame(height: 74)
+            .fixedSize(horizontal: false, vertical: true)
 
             // Bottom Row: Full-width Forecast Card
             forecastCard(weather: weather)
                 .frame(maxWidth: .infinity)
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: - Top Hero Card
@@ -134,7 +135,7 @@ public struct WeatherNotchView: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Color.white.opacity(0.06))
@@ -176,7 +177,6 @@ public struct WeatherNotchView: View {
                 )
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func metricPill(icon: String, iconColor: Color, title: String, value: String) -> some View {
@@ -201,7 +201,7 @@ public struct WeatherNotchView: View {
 
             Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 7)
         .padding(.vertical, 4)
         .background(
@@ -364,7 +364,8 @@ public struct WeatherNotchView: View {
                     .font(.system(size: 11, weight: .medium, design: .rounded))
                     .foregroundColor(.gray)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 20)
         }
     }
 
@@ -387,7 +388,8 @@ public struct WeatherNotchView: View {
             .font(.system(size: 11, weight: .medium))
             .buttonStyle(BorderedButtonStyle())
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 20)
     }
 
     private func formatTemp(_ temp: Double) -> String {

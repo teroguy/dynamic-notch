@@ -263,7 +263,7 @@ class BoringViewModel: NSObject, ObservableObject {
             height = 205
         case .weather:
             width = 520
-            height = 215
+            height = 205
         case .shelf:
             width = 520
             height = 168

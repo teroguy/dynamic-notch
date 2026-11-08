@@ -49,6 +49,9 @@ struct SettingsView: View {
                 NavigationLink(value: "Shelf") {
                     Label(String(localized: "Shelf"), systemImage: "books.vertical")
                 }
+                NavigationLink(value: "Mouse") {
+                    Label("Мышь", systemImage: "computermouse")
+                }
                 NavigationLink(value: "Agents") {
                     Label(String(localized: "AI Agents"), systemImage: "sparkles")
                 }
@@ -83,6 +86,8 @@ struct SettingsView: View {
                     Charge()
                 case "Shelf":
                     Shelf()
+                case "Mouse":
+                    MouseSettingsView()
                 case "Agents":
                     AgentSettingsView()
                 case "Shortcuts":
@@ -291,13 +296,13 @@ struct GeneralSettings: View {
                 Defaults.Toggle(key: .closeGestureEnabled) {
                     Text("Close gesture")
                 }
-                Slider(value: $gestureSensitivity, in: 100...300, step: 100) {
+                Slider(value: $gestureSensitivity, in: 60...160, step: 50) {
                     HStack {
                         Text("Gesture sensitivity")
                         Spacer()
                         Text(
-                            Defaults[.gestureSensitivity] == 100
-                                ? "High" : Defaults[.gestureSensitivity] == 200 ? "Medium" : "Low"
+                            gestureSensitivity <= 60
+                                ? "High" : gestureSensitivity <= 110 ? "Medium" : "Low"
                         )
                         .foregroundStyle(.secondary)
                     }

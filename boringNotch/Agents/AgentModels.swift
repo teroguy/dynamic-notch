@@ -11,6 +11,7 @@ import SwiftUI
 // MARK: - Supported Agent Types
 public enum AgentType: String, Codable, CaseIterable, Identifiable {
     case claudeCode = "claude"
+    case antigravity = "antigravity"
     case codex = "codex"
     case gemini = "gemini"
     case cursor = "cursor"
@@ -23,6 +24,7 @@ public enum AgentType: String, Codable, CaseIterable, Identifiable {
     public var displayName: String {
         switch self {
         case .claudeCode: return "Claude Code"
+        case .antigravity: return "Antigravity CLI"
         case .codex: return "Codex"
         case .gemini: return "Gemini CLI"
         case .cursor: return "Cursor"
@@ -35,6 +37,7 @@ public enum AgentType: String, Codable, CaseIterable, Identifiable {
     public var systemIcon: String {
         switch self {
         case .claudeCode: return "sparkles"
+        case .antigravity: return "atom"
         case .codex: return "cpu"
         case .gemini: return "diamond.fill"
         case .cursor: return "cursorarrow.rays"
@@ -47,6 +50,7 @@ public enum AgentType: String, Codable, CaseIterable, Identifiable {
     public var brandColor: Color {
         switch self {
         case .claudeCode: return Color(red: 0.85, green: 0.45, blue: 0.25) // Terracotta / Anthropic warm orange
+        case .antigravity: return Color(red: 0.25, green: 0.52, blue: 0.95) // Google / Antigravity blue
         case .codex: return Color(red: 0.1, green: 0.65, blue: 0.5)      // OpenAI emerald
         case .gemini: return Color(red: 0.25, green: 0.5, blue: 0.95)    // Google blue
         case .cursor: return Color(red: 0.4, green: 0.4, blue: 0.9)      // Slate indigo
@@ -58,6 +62,7 @@ public enum AgentType: String, Codable, CaseIterable, Identifiable {
 
     public static func from(source: String?) -> AgentType {
         guard let s = source?.lowercased() else { return .generic }
+        if s.contains("antigravity") || s == "agy" { return .antigravity }
         if s.contains("claude") { return .claudeCode }
         if s.contains("codex") { return .codex }
         if s.contains("gemini") { return .gemini }

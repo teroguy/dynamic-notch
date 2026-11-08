@@ -7,6 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		YMBF000000000000000A1000 /* YandexMusicService.swift in Sources */ = {isa = PBXBuildFile; fileRef = YMFR000000000000000A1000 /* YandexMusicService.swift */; };
+		MSBF000000000000000A1000 /* ScrollWheelMath.swift in Sources */ = {isa = PBXBuildFile; fileRef = MSFR000000000000000A1000 /* ScrollWheelMath.swift */; };
+		MSBF000000000000000A1001 /* MouseScrollService.swift in Sources */ = {isa = PBXBuildFile; fileRef = MSFR000000000000000A1001 /* MouseScrollService.swift */; };
+		MSBF000000000000000A1002 /* MouseAccelerationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = MSFR000000000000000A1002 /* MouseAccelerationService.swift */; };
+		MSBF000000000000000A1003 /* MouseSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = MSFR000000000000000A1003 /* MouseSettingsView.swift */; };
 		BNMB00D2111567CF794C92AB /* AudioOutputDeviceManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNMR008EC1CD03771A4571BE /* AudioOutputDeviceManager.swift */; };
 		BNMB01054B037C041F42FEA8 /* AppVolumeMixerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNMR010E4CF51F5AE44FB0A3 /* AppVolumeMixerManager.swift */; };
 		BNBF007284A1E0BECF4A69B0 /* AgentModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNFR000B70586AA1C1419899 /* AgentModels.swift */; };
@@ -190,6 +195,11 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		YMFR000000000000000A1000 /* YandexMusicService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YandexMusicService.swift; sourceTree = "<group>"; };
+		MSFR000000000000000A1000 /* ScrollWheelMath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrollWheelMath.swift; sourceTree = "<group>"; };
+		MSFR000000000000000A1001 /* MouseScrollService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MouseScrollService.swift; sourceTree = "<group>"; };
+		MSFR000000000000000A1002 /* MouseAccelerationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MouseAccelerationService.swift; sourceTree = "<group>"; };
+		MSFR000000000000000A1003 /* MouseSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MouseSettingsView.swift; sourceTree = "<group>"; };
 		BNMR008EC1CD03771A4571BE /* AudioOutputDeviceManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioOutputDeviceManager.swift; sourceTree = "<group>"; };
 		BNMR010E4CF51F5AE44FB0A3 /* AppVolumeMixerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppVolumeMixerManager.swift; sourceTree = "<group>"; };
 		BNFR000B70586AA1C1419899 /* AgentModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentModels.swift; sourceTree = "<group>"; };
@@ -375,6 +385,17 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		MSGRP00000000000000A1000 /* Mouse */ = {
+			isa = PBXGroup;
+			children = (
+				MSFR000000000000000A1000 /* ScrollWheelMath.swift */,
+				MSFR000000000000000A1001 /* MouseScrollService.swift */,
+				MSFR000000000000000A1002 /* MouseAccelerationService.swift */,
+				MSFR000000000000000A1003 /* MouseSettingsView.swift */,
+			);
+			path = Mouse;
+			sourceTree = "<group>";
+		};
 		BNGRP09E48844055EB4725BC /* Agents */ = {
 			isa = PBXGroup;
 			children = (
@@ -542,6 +563,7 @@
 		147163B52C5D804B0068B555 /* managers */ = {
 			isa = PBXGroup;
 			children = (
+				YMFR000000000000000A1000 /* YandexMusicService.swift */,
 				BNMR008EC1CD03771A4571BE /* AudioOutputDeviceManager.swift */,
 				BNMR010E4CF51F5AE44FB0A3 /* AppVolumeMixerManager.swift */,
 				11D58EA12E760AE100FA8377 /* ImageService.swift */,
@@ -596,6 +618,7 @@
 			isa = PBXGroup;
 			children = (
 				BNGRP09E48844055EB4725BC /* Agents */,
+				MSGRP00000000000000A1000 /* Mouse */,
 				11F748672EC9AC9600F841DB /* XPCHelperClient */,
 				116398942DF5D6B40052E6AF /* Providers */,
 				14288DE22C6E016F00B9F80C /* observers */,
@@ -940,11 +963,16 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				YMBF000000000000000A1000 /* YandexMusicService.swift in Sources */,
 				BNMB00D2111567CF794C92AB /* AudioOutputDeviceManager.swift in Sources */,
 				BNMB01054B037C041F42FEA8 /* AppVolumeMixerManager.swift in Sources */,
 				BNBF007284A1E0BECF4A69B0 /* AgentModels.swift in Sources */,
 				BNBF01B385CDE6C827451C93 /* AgentServer.swift in Sources */,
 				BNBF02EAA36AAD799F42938E /* AgentManager.swift in Sources */,
+				MSBF000000000000000A1000 /* ScrollWheelMath.swift in Sources */,
+				MSBF000000000000000A1001 /* MouseScrollService.swift in Sources */,
+				MSBF000000000000000A1002 /* MouseAccelerationService.swift in Sources */,
+				MSBF000000000000000A1003 /* MouseSettingsView.swift in Sources */,
 				BNBF033D54D293EB37477DA3 /* AgentHookInstaller.swift in Sources */,
 				BNBF04E701AEDA4A8E4F6F88 /* AgentViews.swift in Sources */,
 				BNBF059A5EA08BF966497CAA /* AgentLiveActivityView.swift in Sources */,

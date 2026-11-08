@@ -101,7 +101,7 @@ struct ContentView: View {
         ZStack(alignment: .top) {
             VStack(spacing: 8) {
                 let mainLayout = NotchLayout()
-                    .frame(alignment: .top)
+                    .frame(maxWidth: vm.notchState == .open ? .infinity : nil, alignment: .top)
                     .padding(
                         .horizontal,
                         vm.notchState == .open
@@ -110,6 +110,10 @@ struct ContentView: View {
                         : cornerRadiusInsets.closed.bottom
                     )
                     .padding([.horizontal, .bottom], vm.notchState == .open ? 10 : 0)
+                    .frame(
+                        width: vm.notchState == .open ? vm.notchSize.width : nil,
+                        alignment: .top
+                    )
                     .background(.black)
                     .clipShape(currentNotchShape)
                     .overlay(alignment: .top) {
@@ -151,7 +155,9 @@ struct ContentView: View {
                     }
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        doOpen()
+                        if vm.notchState == .closed {
+                            doOpen()
+                        }
                     }
                     .conditionalModifier(Defaults[.enableGestures]) { view in
                         view
@@ -159,7 +165,7 @@ struct ContentView: View {
                                 handleDownGesture(translation: translation, phase: phase)
                             }
                     }
-                    .conditionalModifier(Defaults[.closeGestureEnabled] && Defaults[.enableGestures] && coordinator.currentView != .agents) { view in
+                    .conditionalModifier(Defaults[.closeGestureEnabled] && Defaults[.enableGestures]) { view in
                         view
                             .panGesture(direction: .up) { translation, phase in
                                 handleUpGesture(translation: translation, phase: phase)
@@ -186,18 +192,18 @@ struct ContentView: View {
                     }
                     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
                         SharingStateManager.shared.preventNotchClose = false
-                        if vm.notchState == .open && !vm.isMouseHovering() {
+                        if vm.notchState == .open && !vm.isBatteryPopoverActive {
                             vm.close()
                         }
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .sharingDidFinish)) { _ in
-                        if vm.notchState == .open && !vm.isMouseHovering() && !vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose {
+                        if vm.notchState == .open && !vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose {
                             hoverTask?.cancel()
                             hoverTask = Task {
                                 try? await Task.sleep(for: .milliseconds(150))
                                 guard !Task.isCancelled else { return }
                                 await MainActor.run {
-                                    if self.vm.notchState == .open && !self.vm.isMouseHovering() && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose {
+                                    if self.vm.notchState == .open && !self.vm.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose {
                                         self.vm.close()
                                     }
                                 }
@@ -298,8 +304,8 @@ struct ContentView: View {
 
     @ViewBuilder
     func NotchLayout() -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .center, spacing: 0) {
+            VStack(alignment: .center, spacing: 0) {
                 if coordinator.helloAnimationRunning {
                     Spacer()
                     HelloAnimation(onFinish: {
@@ -600,12 +606,17 @@ struct ContentView: View {
             }
         } else {
             hoverTask = Task {
-                try? await Task.sleep(for: .milliseconds(250))
+                try? await Task.sleep(for: .milliseconds(200))
                 guard !Task.isCancelled else { return }
 
-                await MainActor.run {
-                    guard !self.vm.isMouseHovering() else { return }
+                var checkCount = 0
+                while self.vm.isMouseHovering() && checkCount < 15 {
+                    try? await Task.sleep(for: .milliseconds(80))
+                    guard !Task.isCancelled else { return }
+                    checkCount += 1
+                }
 
+                await MainActor.run {
                     withAnimation(animationSpring) {
                         self.isHovering = false
                     }

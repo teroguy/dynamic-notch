@@ -28,6 +28,8 @@ struct ShelfView: View {
         .frame(height: 120)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 14)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
         // Bind Quick Look to shelf selection
         .onChange(of: selection.selectedIDs) {
             updateQuickLookSelection()

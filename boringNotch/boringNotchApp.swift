@@ -21,6 +21,10 @@ struct DynamicNotchApp: App {
     let updaterController: SPUStandardUpdaterController
 
     init() {
+        // A crash-guard child relaunches this binary only to restore mouse
+        // acceleration values; it must exit before anything else starts.
+        MouseAccelerationGuard.runIfRequestedAndExit()
+
         signal(SIGPIPE, SIG_IGN)
 
         updaterController = SPUStandardUpdaterController(
@@ -89,6 +93,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         cleanupWindows()
         XPCHelperClient.shared.stopMonitoringAccessibilityAuthorization()
         AgentServer.shared.stop()
+        MouseScrollService.shared.shutdown()
+        MouseAccelerationService.shared.shutdown()
     }
 
     @MainActor
@@ -226,11 +232,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guard let uuid = screen.displayUUID else { return }
         
         if Defaults[.showOnAllDisplays], let viewModel = viewModels[uuid] {
+            coordinator.currentView = .shelf
             viewModel.open()
-            coordinator.currentView = .shelf
         } else if !Defaults[.showOnAllDisplays], let windowScreen = window?.screen, screen == windowScreen {
-            vm.open()
             coordinator.currentView = .shelf
+            vm.open()
         }
     }
 
@@ -395,16 +401,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     await MainActor.run {
                         viewModel.open()
                     }
-
-                    let task = Task { [weak viewModel] in
-                        do {
-                            try await Task.sleep(for: .seconds(3))
-                            await MainActor.run {
-                                viewModel?.close()
-                            }
-                        } catch { }
-                    }
-                    self.closeNotchTask = task
                 case .open:
                     await MainActor.run {
                         viewModel.close()
@@ -444,6 +440,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             AgentServer.shared.start()
             AgentHookInstaller.shared.ensureInstalledIfNeeded()
         }
+
+        // Mouse enhancements (smooth/linear scroll, acceleration off)
+        MouseAccelerationService.shared.start()
+        MouseScrollService.shared.start()
+        _ = YandexMusicService.shared
     }
 
     func playWelcomeSound() {

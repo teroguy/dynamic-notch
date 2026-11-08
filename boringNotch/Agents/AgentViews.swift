@@ -49,6 +49,7 @@ public struct AgentNotchView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 14)
+        .padding(.top, 4)
         .padding(.bottom, 6)
         .onAppear {
             hooksInstalled = hookInstaller.areHooksInstalled
@@ -121,7 +122,7 @@ public struct AgentNotchView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(.white)
 
-            Text("Запустите Claude Code или Codex в терминале.\nЗдесь появятся сессии, вопросы и подтверждения.")
+            Text("Запустите Antigravity CLI (agy) или Claude Code в терминале.\nЗдесь появятся сессии, вопросы и подтверждения.")
                 .font(.system(size: 10))
                 .foregroundColor(.gray)
                 .multilineTextAlignment(.center)
@@ -132,7 +133,7 @@ public struct AgentNotchView: View {
                     Circle()
                         .fill(Color.green)
                         .frame(width: 5, height: 5)
-                    Text("Хуки Claude Code подключены")
+                    Text("Хуки CLI-агентов подключены")
                         .foregroundColor(.gray)
                 }
                 .font(.system(size: 10))
@@ -147,7 +148,7 @@ public struct AgentNotchView: View {
                 }) {
                     HStack(spacing: 4) {
                         Image(systemName: "bolt.fill")
-                        Text("Подключить хуки Claude Code")
+                        Text("Подключить хуки агентов")
                     }
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundColor(.white)

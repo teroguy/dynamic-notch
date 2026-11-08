@@ -29,6 +29,9 @@ sleep 1
 
 ditto "$APP_SRC" "/Applications/Boring Notch.app"
 
+# Stable designated requirement signing so TCC Accessibility permissions persist
+codesign --force --deep --sign - --requirements '=designated => identifier "theboringteam.boringnotch"' "/Applications/Boring Notch.app" 2>/dev/null || true
+
 # Clean build artifacts to avoid Spotlight duplicates
 /System/Library/Frameworks/CoreServices.framework/Versions/Current/Frameworks/LaunchServices.framework/Versions/Current/Support/lsregister -u "$APP_SRC" 2>/dev/null || true
 rm -rf .build

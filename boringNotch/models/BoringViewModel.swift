@@ -46,6 +46,7 @@ class BoringViewModel: NSObject, ObservableObject {
     }
 
     func destroy() {
+        stopClickOutsideMonitoring()
         cancellables.forEach { $0.cancel() }
         cancellables.removeAll()
     }
@@ -176,30 +177,70 @@ class BoringViewModel: NSObject, ObservableObject {
         }
     }
     
-    func isMouseHovering(position: NSPoint = NSEvent.mouseLocation) -> Bool {
-        let screenFrame = getScreenFrame(screenUUID)
-        if let frame = screenFrame {
-            if notchState == .open {
-                let activeWidth = max(notchSize.width, 480)
-                let bufferX: CGFloat = 24
-                let bufferY: CGFloat = 24
-                let totalHeight = notchSize.height + 8 + 36 + bufferY
-                let baseY = frame.maxY - totalHeight
-                let baseX = frame.midX - activeWidth / 2 - bufferX
-                let maxX = frame.midX + activeWidth / 2 + bufferX
+    private var clickOutsideMonitor: Any?
+    private var localClickOutsideMonitor: Any?
 
-                return position.y >= baseY && position.x >= baseX && position.x <= maxX
-            } else {
-                let buffer: CGFloat = 16
-                let baseY = frame.maxY - notchSize.height - buffer
-                let baseX = frame.midX - notchSize.width / 2 - buffer
-                let maxX = frame.midX + notchSize.width / 2 + buffer
+    func startClickOutsideMonitoring() {
+        stopClickOutsideMonitoring()
 
-                return position.y >= baseY && position.x >= baseX && position.x <= maxX
+        clickOutsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            guard let self = self else { return }
+            Task { @MainActor in
+                guard self.notchState == .open,
+                      !self.isBatteryPopoverActive,
+                      !SharingStateManager.shared.preventNotchClose else { return }
+
+                if !self.isMouseHovering() {
+                    self.close()
+                }
             }
         }
 
-        return false
+        localClickOutsideMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard let self = self else { return event }
+            if self.notchState == .open && !self.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose {
+                if !self.isMouseHovering() {
+                    self.close()
+                }
+            }
+            return event
+        }
+    }
+
+    func stopClickOutsideMonitoring() {
+        if let monitor = clickOutsideMonitor {
+            NSEvent.removeMonitor(monitor)
+            clickOutsideMonitor = nil
+        }
+        if let monitor = localClickOutsideMonitor {
+            NSEvent.removeMonitor(monitor)
+            localClickOutsideMonitor = nil
+        }
+    }
+
+    func isMouseHovering(position: NSPoint = NSEvent.mouseLocation) -> Bool {
+        guard let frame = getScreenFrame(screenUUID) else { return false }
+
+        if notchState == .open {
+            let width = notchSize.width
+            let bufferX: CGFloat = 10
+            let bufferY: CGFloat = 10
+            let totalHeight = notchSize.height + 8 + 36 + bufferY
+            let minY = frame.maxY - totalHeight
+            let maxY = frame.maxY + 4
+            let minX = frame.midX - width / 2 - bufferX
+            let maxX = frame.midX + width / 2 + bufferX
+
+            return position.y >= minY && position.y <= maxY && position.x >= minX && position.x <= maxX
+        } else {
+            let buffer: CGFloat = 10
+            let minY = frame.maxY - notchSize.height - buffer
+            let maxY = frame.maxY + 4
+            let minX = frame.midX - notchSize.width / 2 - buffer
+            let maxX = frame.midX + notchSize.width / 2 + buffer
+
+            return position.y >= minY && position.y <= maxY && position.x >= minX && position.x <= maxX
+        }
     }
 
     @Published var isPlayerDrawerOpen: Bool = false
@@ -209,7 +250,7 @@ class BoringViewModel: NSObject, ObservableObject {
         let height: CGFloat
         switch coordinator.currentView {
         case .home:
-            width = 390
+            width = 520
             if isPlayerDrawerOpen {
                 let count = AudioOutputDeviceManager.shared.devices.count
                 let drawerHeight = 36 + min(max(count, 1) * 36, 145)
@@ -242,6 +283,8 @@ class BoringViewModel: NSObject, ObservableObject {
             self.notchState = .open
         }
 
+        startClickOutsideMonitoring()
+
         // Force music information update when notch is opened
         MusicManager.shared.forceUpdate()
     }
@@ -251,6 +294,8 @@ class BoringViewModel: NSObject, ObservableObject {
         if SharingStateManager.shared.preventNotchClose {
             return
         }
+
+        stopClickOutsideMonitoring()
 
         withAnimation(.spring(response: 0.42, dampingFraction: 0.88, blendDuration: 0)) {
             self.notchSize = getClosedNotchSize(screenUUID: self.screenUUID)

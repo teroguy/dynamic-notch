@@ -12,6 +12,7 @@ import Defaults
 import SwiftUI
 
 enum PlayerDrawerTab: String, CaseIterable, Identifiable {
+    case queue = "Queue"
     case output = "Output"
     case apps = "Apps"
     var id: String { rawValue }
@@ -20,6 +21,7 @@ enum PlayerDrawerTab: String, CaseIterable, Identifiable {
 // MARK: - NotchNook Pro Media Player
 struct NotchNookPlayerView: View {
     @ObservedObject var musicManager = MusicManager.shared
+    @ObservedObject var yandexService = YandexMusicService.shared
     @EnvironmentObject var vm: BoringViewModel
     let albumArtNamespace: Namespace.ID
 
@@ -27,6 +29,18 @@ struct NotchNookPlayerView: View {
     @State private var sliderValue: Double = 0
     @State private var dragging: Bool = false
     @State private var lastDragged: Date = .distantPast
+
+    private var isYandexPlaying: Bool {
+        musicManager.bundleIdentifier == YandexMusicService.yandexBundleID || yandexService.isYandexActive
+    }
+
+    private var isLiked: Bool {
+        isYandexPlaying ? yandexService.isCurrentTrackLiked : musicManager.isFavoriteTrack
+    }
+
+    private var isShuffledActive: Bool {
+        isYandexPlaying ? yandexService.isShuffled : musicManager.isShuffled
+    }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -118,6 +132,19 @@ struct NotchNookPlayerView: View {
             }
             .padding(.horizontal, 4)
 
+            if let banner = yandexService.statusBanner {
+                HStack(spacing: 6) {
+                    Text(banner)
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Color.white.opacity(0.14)))
+                .transition(.opacity.combined(with: .scale(scale: 0.95)))
+            }
+
             // Timeline Progress Slider with Real-time Animation Clock
             TimelineView(.animation(minimumInterval: musicManager.isPlaying ? 0.1 : 1.0)) { timeline in
                 MusicSliderView(
@@ -146,24 +173,49 @@ struct NotchNookPlayerView: View {
                 // Secondary Controls: Queue & Shuffle
                 HStack(spacing: 10) {
                     Button(action: {
-                        musicManager.openMusicApp()
+                        if isYandexPlaying {
+                            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+                                if vm.isPlayerDrawerOpen && selectedDrawerTab == .queue {
+                                    vm.isPlayerDrawerOpen = false
+                                } else {
+                                    selectedDrawerTab = .queue
+                                    vm.isPlayerDrawerOpen = true
+                                    Task { await yandexService.syncState() }
+                                }
+                            }
+                        } else {
+                            musicManager.openMusicApp()
+                        }
                     }) {
-                        Image(systemName: "list.bullet")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(.gray)
-                            .frame(width: 30, height: 30)
+                        ZStack {
+                            if vm.isPlayerDrawerOpen && selectedDrawerTab == .queue {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Color.white.opacity(0.18))
+                                    .frame(width: 30, height: 30)
+                            }
+                            Image(systemName: "list.bullet")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor((vm.isPlayerDrawerOpen && selectedDrawerTab == .queue) ? .white : .gray)
+                                .frame(width: 30, height: 30)
+                        }
                     }
                     .buttonStyle(PlainButtonStyle())
+                    .help("Очередь воспроизведения")
 
                     Button(action: {
-                        musicManager.toggleShuffle()
+                        if isYandexPlaying {
+                            yandexService.toggleShuffle()
+                        } else {
+                            musicManager.toggleShuffle()
+                        }
                     }) {
                         Image(systemName: "shuffle")
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(musicManager.isShuffled ? .effectiveAccent : .gray)
+                            .foregroundColor(isShuffledActive ? .effectiveAccent : .gray)
                             .frame(width: 30, height: 30)
                     }
                     .buttonStyle(PlainButtonStyle())
+                    .help("Шаффл")
                 }
 
                 Spacer(minLength: 12)
@@ -218,34 +270,92 @@ struct NotchNookPlayerView: View {
 
                 Spacer(minLength: 12)
 
-                // Audio Output / Device Switcher Button (Laptop icon)
-                Button(action: {
-                    withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
-                        vm.isPlayerDrawerOpen.toggle()
-                        if vm.isPlayerDrawerOpen {
-                            AudioOutputDeviceManager.shared.refreshDevices()
-                            AppVolumeMixerManager.shared.refreshApps()
-                        }
-                    }
-                }) {
-                    ZStack {
-                        if vm.isPlayerDrawerOpen {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color.white.opacity(0.18))
+                // Secondary Controls: Like, Add to Playlist & Audio Output Switcher
+                HStack(spacing: 8) {
+                    // Like Button (Heart)
+                    if isYandexPlaying || musicManager.canFavoriteTrack {
+                        Button(action: {
+                            if isYandexPlaying {
+                                yandexService.toggleLike()
+                            } else {
+                                musicManager.toggleFavoriteTrack()
+                            }
+                        }) {
+                            Image(systemName: isLiked ? "heart.fill" : "heart")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(isLiked ? .pink : .gray)
                                 .frame(width: 30, height: 30)
                         }
-                        Image(systemName: "laptopcomputer")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(vm.isPlayerDrawerOpen ? .white : .gray)
-                            .frame(width: 30, height: 30)
+                        .buttonStyle(PlainButtonStyle())
+                        .help(isLiked ? "Убрать из Мне нравится" : "Добавить в Мне нравится")
                     }
+
+                    // Add to Playlist Menu Button (+) for Yandex Music
+                    if isYandexPlaying {
+                        Menu {
+                            if yandexService.playlists.isEmpty {
+                                Button("Обновить список плейлистов...") {
+                                    Task { await yandexService.fetchPlaylists() }
+                                }
+                            } else {
+                                Section("Добавить трек в плейлист") {
+                                    ForEach(yandexService.playlists) { pl in
+                                        Button("\(pl.title) (\(pl.trackCount))") {
+                                            yandexService.addCurrentTrackToPlaylist(pl)
+                                        }
+                                    }
+                                }
+                                Divider()
+                                Button("Обновить плейлисты") {
+                                    Task { await yandexService.fetchPlaylists() }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.gray)
+                                .frame(width: 30, height: 30)
+                                .contentShape(Rectangle())
+                        }
+                        .menuIndicator(.hidden)
+                        .menuStyle(BorderlessButtonMenuStyle())
+                        .help("Добавить в плейлист")
+                    }
+
+                    // Audio Output / Device Switcher Button (Laptop icon)
+                    Button(action: {
+                        withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+                            if vm.isPlayerDrawerOpen && selectedDrawerTab != .queue {
+                                vm.isPlayerDrawerOpen = false
+                            } else {
+                                if selectedDrawerTab == .queue {
+                                    selectedDrawerTab = .output
+                                }
+                                vm.isPlayerDrawerOpen = true
+                                AudioOutputDeviceManager.shared.refreshDevices()
+                                AppVolumeMixerManager.shared.refreshApps()
+                            }
+                        }
+                    }) {
+                        ZStack {
+                            if vm.isPlayerDrawerOpen && selectedDrawerTab != .queue {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Color.white.opacity(0.18))
+                                    .frame(width: 30, height: 30)
+                            }
+                            Image(systemName: "laptopcomputer")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor((vm.isPlayerDrawerOpen && selectedDrawerTab != .queue) ? .white : .gray)
+                                .frame(width: 30, height: 30)
+                        }
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .help("Audio output & app volume mixer")
                 }
-                .buttonStyle(PlainButtonStyle())
-                .help("Audio output & app volume mixer")
             }
             .padding(.horizontal, 6)
 
-            // Expandable Drawer ([Image #16] Output Devices & [Image #17] App Volume Mixer)
+            // Expandable Drawer (Queue, Output Devices & App Volume Mixer)
             if vm.isPlayerDrawerOpen {
                 VStack(spacing: 8) {
                     Rectangle()
@@ -253,9 +363,28 @@ struct NotchNookPlayerView: View {
                         .frame(height: 1)
                         .padding(.vertical, 2)
 
-                    // Segmented Picker Header [ Output | Apps ]
+                    // Segmented Picker Header [ Queue | Output | Apps ]
                     HStack {
                         HStack(spacing: 2) {
+                            if isYandexPlaying {
+                                Button(action: {
+                                    withAnimation(.smooth(duration: 0.2)) {
+                                        selectedDrawerTab = .queue
+                                        Task { await yandexService.syncState() }
+                                    }
+                                }) {
+                                    Text("Очередь")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(selectedDrawerTab == .queue ? .white : .gray)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 3)
+                                        .background(
+                                            Capsule().fill(selectedDrawerTab == .queue ? Color.white.opacity(0.2) : Color.clear)
+                                        )
+                                }
+                                .buttonStyle(PlainButtonStyle())
+                            }
+
                             Button(action: {
                                 withAnimation(.smooth(duration: 0.2)) {
                                     selectedDrawerTab = .output
@@ -304,12 +433,23 @@ struct NotchNookPlayerView: View {
                                     .foregroundColor(.gray)
                             }
                             .buttonStyle(PlainButtonStyle())
+                        } else if selectedDrawerTab == .queue {
+                            Button(action: {
+                                Task { await yandexService.syncState() }
+                            }) {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(.gray)
+                            }
+                            .buttonStyle(PlainButtonStyle())
                         }
                     }
                     .padding(.horizontal, 4)
 
                     // Drawer Content
-                    if selectedDrawerTab == .output {
+                    if selectedDrawerTab == .queue {
+                        yandexQueueListView
+                    } else if selectedDrawerTab == .output {
                         outputDevicesListView
                     } else {
                         appsVolumeListView
@@ -318,9 +458,98 @@ struct NotchNookPlayerView: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
-        .frame(width: 390)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
+    }
+
+    // Yandex Music Queue Drawer List
+    private var yandexQueueListView: some View {
+        let items = yandexService.queue
+        return Group {
+            if items.isEmpty {
+                VStack(spacing: 6) {
+                    Text(yandexService.isBridgeConnected ? "Очередь пуста или играет Моя волна" : "Перезапустите Яндекс Музыку один раз для активации моста очереди")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(.gray)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .padding(.horizontal, 8)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(spacing: 4) {
+                        ForEach(items) { item in
+                            Button(action: {
+                                yandexService.playQueueItem(item)
+                            }) {
+                                HStack(spacing: 10) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(item.isCurrent ? Color.effectiveAccent.opacity(0.25) : Color.white.opacity(0.08))
+                                            .frame(width: 28, height: 28)
+                                        Image(systemName: item.isCurrent ? "waveform" : "music.note")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(item.isCurrent ? .effectiveAccent : .gray)
+                                    }
+
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(item.title)
+                                            .font(.system(size: 12, weight: item.isCurrent ? .bold : .medium, design: .rounded))
+                                            .foregroundColor(item.isCurrent ? .effectiveAccent : .white)
+                                            .lineLimit(1)
+                                        Text(item.artist)
+                                            .font(.system(size: 10, weight: .regular, design: .rounded))
+                                            .foregroundColor(.gray)
+                                            .lineLimit(1)
+                                    }
+
+                                    Spacer()
+
+                                    if item.duration > 0 {
+                                        Text(formatTrackDuration(item.duration))
+                                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                            .foregroundColor(.gray.opacity(0.8))
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(item.isCurrent ? Color.white.opacity(0.12) : Color.white.opacity(0.04))
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                        }
+
+                        if yandexService.isVibeMode {
+                            HStack(spacing: 6) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundColor(.gray.opacity(0.8))
+                                Text("Моя волна • известен только следующий трек")
+                                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                                    .foregroundColor(.gray.opacity(0.8))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    .padding(.horizontal, 2)
+                    .padding(.bottom, 2)
+                }
+                .frame(maxHeight: yandexService.isVibeMode ? 96 : 155)
+            }
+        }
+    }
+
+    private func formatTrackDuration(_ seconds: Double) -> String {
+        let mins = Int(seconds) / 60
+        let secs = Int(seconds) % 60
+        return String(format: "%d:%02d", mins, secs)
     }
 
 

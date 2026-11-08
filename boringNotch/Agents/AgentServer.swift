@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import Defaults
 
 // MARK: - Unix Domain Socket Server
 public final class AgentServer {
@@ -200,23 +201,43 @@ public final class AgentServer {
 
     private func processMessage(_ json: [String: Any], clientFd: Int32) {
         // Extract event metadata
-        let eventName = (json["hook_event_name"] as? String)
+        let eventName = (json["_antigravity_event"] as? String)
+            ?? (json["hook_event_name"] as? String)
             ?? (json["event"] as? [String: Any])?["type"] as? String
             ?? "Unknown"
 
         let sessionId = (json["session_id"] as? String)
+            ?? (json["conversationId"] as? String)
             ?? (json["session_key"] as? String)
             ?? (json["_session_key"] as? String)
             ?? UUID().uuidString
 
         let source = (json["_source"] as? String) ?? (json["source"] as? String) ?? "claude"
-        let cwd = (json["cwd"] as? String) ?? (json["working_directory"] as? String) ?? ""
 
-        let toolName = (json["tool_name"] as? String)
-        let toolInput = (json["tool_input"] as? [String: Any])
+        // Handle workspace path from Antigravity or standard cwd
+        let cwd: String
+        if let ws = (json["workspacePaths"] as? [String])?.first, !ws.isEmpty {
+            cwd = ws
+        } else {
+            cwd = (json["cwd"] as? String) ?? (json["working_directory"] as? String) ?? ""
+        }
+
+        // Handle toolCall from Antigravity or standard tool_name
+        let toolName: String?
+        let toolInput: [String: Any]?
+        if let toolCall = json["toolCall"] as? [String: Any] {
+            toolName = toolCall["name"] as? String
+            toolInput = toolCall["args"] as? [String: Any]
+        } else {
+            toolName = (json["tool_name"] as? String)
+            toolInput = (json["tool_input"] as? [String: Any])
+        }
+
         let prompt = (json["prompt"] as? String)
+            ?? (json["lastUserInput"] as? String)
 
-        let isPermissionRequest = (eventName == "PermissionRequest" || eventName == "pre_approval_request")
+        let requireAntigravityApproval = Defaults[.antigravityRequireToolApproval]
+        let isPermissionRequest = (eventName == "PermissionRequest" || eventName == "pre_approval_request" || (source == "antigravity" && eventName == "PreToolUse" && requireAntigravityApproval))
 
         if isPermissionRequest {
             // Keep connection open and forward to AgentManager
@@ -248,7 +269,8 @@ public final class AgentServer {
             }
 
             // Acknowledge and close
-            let ack = "{\"ok\":true}\n".data(using: .utf8)!
+            let responseText = (source == "antigravity" && eventName == "PreToolUse") ? "{\"decision\":\"allow\"}\n" : "{\"ok\":true}\n"
+            let ack = responseText.data(using: .utf8)!
             _ = ack.withUnsafeBytes { write(clientFd, $0.baseAddress, ack.count) }
             close(clientFd)
         }

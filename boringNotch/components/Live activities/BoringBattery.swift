@@ -168,8 +168,8 @@ struct BatteryMenuView: View {
 
 /// A view that displays the battery status and allows interaction to show detailed information.
 struct BoringBatteryView: View {
-    
-    @State var batteryWidth: CGFloat = 26
+
+    @State var batteryWidth: CGFloat = 24
     var isCharging: Bool = false
     var isInLowPowerMode: Bool = false
     var isPluggedIn: Bool = false
@@ -177,7 +177,7 @@ struct BoringBatteryView: View {
     var maxCapacity: Float = 0
     var timeToFullCharge: Int = 0
     @State var isForNotification: Bool = false
-    
+
     @State private var showPopupMenu: Bool = false
     @State private var isPressed: Bool = false
     @State private var isHoveringButton: Bool = false

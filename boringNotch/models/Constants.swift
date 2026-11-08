@@ -120,7 +120,7 @@ extension Defaults.Keys {
     // MARK: Gestures
     static let enableGestures = Key<Bool>("enableGestures", default: true)
     static let closeGestureEnabled = Key<Bool>("closeGestureEnabled", default: true)
-    static let gestureSensitivity = Key<CGFloat>("gestureSensitivity", default: 200.0)
+    static let gestureSensitivity = Key<CGFloat>("gestureSensitivity", default: 100.0)
     
     // MARK: Media playback
     static let coloredSpectrogram = Key<Bool>("coloredSpectrogram", default: true)
@@ -162,6 +162,22 @@ extension Defaults.Keys {
     // Option key modifier behaviour for media keys
     static let optionKeyAction = Key<OptionKeyAction>("optionKeyAction", default: OptionKeyAction.openSettings)
     
+    // MARK: Mouse
+    static let mouseInvertScrollVertical = Key<Bool>("mouseInvertScrollVertical", default: false)
+    static let mouseInvertScrollHorizontal = Key<Bool>("mouseInvertScrollHorizontal", default: false)
+    static let mouseSmoothScrollEnabled = Key<Bool>("mouseSmoothScrollEnabled", default: false)
+    static let mouseSmoothScrollStep = Key<Int>("mouseSmoothScrollStep", default: ScrollWheelMath.defaultStep)
+    static let mouseSmoothScrollResponse = Key<Int>("mouseSmoothScrollResponse", default: ScrollWheelMath.defaultResponse)
+    static let mouseSmoothScrollCoast = Key<Int>("mouseSmoothScrollCoast", default: ScrollWheelMath.defaultCoast)
+    static let mouseLinearScrollEnabled = Key<Bool>("mouseLinearScrollEnabled", default: false)
+    static let mouseLinearScrollLines = Key<Int>("mouseLinearScrollLines", default: ScrollWheelMath.defaultLinesPerNotch)
+    static let mouseDisableAcceleration = Key<Bool>("mouseDisableAcceleration", default: false)
+    static let mouseAutoExcludeGames = Key<Bool>("mouseAutoExcludeGames", default: true)
+    static let mouseExcludedApps = Key<[String]>("mouseExcludedApps", default: [
+        "com.gaijinent.WarThunder",
+        "com.gaijinent.WarThunderDL"
+    ])
+
     // MARK: Shelf
     static let boringShelf = Key<Bool>("boringShelf", default: true)
     static let openShelfByDefault = Key<Bool>("openShelfByDefault", default: true)
@@ -205,4 +221,5 @@ extension Defaults.Keys {
     static let agentLiveActivityEnabled = Key<Bool>("agentLiveActivityEnabled", default: true)
     static let autoOpenNotchOnApproval = Key<Bool>("autoOpenNotchOnApproval", default: true)
     static let playAgentNotificationSound = Key<Bool>("playAgentNotificationSound", default: true)
+    static let antigravityRequireToolApproval = Key<Bool>("antigravityRequireToolApproval", default: false)
 }

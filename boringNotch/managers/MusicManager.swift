@@ -267,7 +267,9 @@ class MusicManager: ObservableObject {
             self.playbackRate = state.playbackRate
         }
         
-        if shuffleChanged {
+        let isYandex = (state.bundleIdentifier == YandexMusicService.yandexBundleID)
+
+        if !isYandex && shuffleChanged {
             self.isShuffled = state.isShuffled
         }
 
@@ -275,12 +277,16 @@ class MusicManager: ObservableObject {
             self.bundleIdentifier = state.bundleIdentifier
             // Update volume control support from active controller
             self.volumeControlSupported = activeController?.supportsVolumeControl ?? false
+            if isYandex {
+                self.canFavoriteTrack = true
+                _ = YandexMusicService.shared
+            }
         }
 
         if repeatModeChanged {
             self.repeatMode = state.repeatMode
         }
-        if state.isFavorite != self.isFavoriteTrack {
+        if !isYandex && state.isFavorite != self.isFavoriteTrack {
             self.isFavoriteTrack = state.isFavorite
         }
         
@@ -292,6 +298,12 @@ class MusicManager: ObservableObject {
     }
 
     func toggleFavoriteTrack() {
+        if bundleIdentifier == YandexMusicService.yandexBundleID {
+            Task { @MainActor in
+                YandexMusicService.shared.toggleLike()
+            }
+            return
+        }
         guard canFavoriteTrack else { return }
         // Toggle based on current state
         setFavorite(!isFavoriteTrack)
@@ -612,6 +624,12 @@ class MusicManager: ObservableObject {
     }
 
     func toggleShuffle() {
+        if bundleIdentifier == YandexMusicService.yandexBundleID {
+            Task { @MainActor in
+                YandexMusicService.shared.toggleShuffle()
+            }
+            return
+        }
         Task {
             await activeController?.toggleShuffle()
         }

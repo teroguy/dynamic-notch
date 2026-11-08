@@ -24,8 +24,8 @@ public final class AgentManager: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     private init() {
-        // Auto cleanup finished sessions after 1 hour
-        Timer.publish(every: 300, on: .main, in: .common)
+        // Auto cleanup finished or stale sessions every 30 seconds
+        Timer.publish(every: 30, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
                 self?.cleanupStaleSessions()
@@ -165,20 +165,29 @@ public final class AgentManager: ObservableObject {
             return
         }
 
-        let response: [String: Any] = [
-            "hookSpecificOutput": [
-                "hookEventName": "PermissionRequest",
-                "decision": [
-                    "behavior": "allow"
+        let isAntigravity = session.agentType == .antigravity
+        let response: [String: Any]
+        if isAntigravity {
+            response = [
+                "decision": "allow"
+            ]
+        } else {
+            response = [
+                "hookSpecificOutput": [
+                    "hookEventName": "PermissionRequest",
+                    "decision": [
+                        "behavior": "allow"
+                    ]
                 ]
             ]
-        ]
+        }
 
         if let data = try? JSONSerialization.data(withJSONObject: response),
            let jsonString = String(data: data, encoding: .utf8) {
             connection.respond(with: jsonString + "\n")
         } else {
-            connection.respond(with: "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}\n")
+            let fallback = isAntigravity ? "{\"decision\":\"allow\"}\n" : "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}\n"
+            connection.respond(with: fallback)
         }
 
         session.pendingPermission = nil
@@ -197,21 +206,31 @@ public final class AgentManager: ObservableObject {
         }
 
         let denialReason = reason ?? "Declined from Boring Notch"
-        let response: [String: Any] = [
-            "hookSpecificOutput": [
-                "hookEventName": "PermissionRequest",
-                "decision": [
-                    "behavior": "deny",
-                    "reason": denialReason
+        let isAntigravity = session.agentType == .antigravity
+        let response: [String: Any]
+        if isAntigravity {
+            response = [
+                "decision": "deny",
+                "reason": denialReason
+            ]
+        } else {
+            response = [
+                "hookSpecificOutput": [
+                    "hookEventName": "PermissionRequest",
+                    "decision": [
+                        "behavior": "deny",
+                        "reason": denialReason
+                    ]
                 ]
             ]
-        ]
+        }
 
         if let data = try? JSONSerialization.data(withJSONObject: response),
            let jsonString = String(data: data, encoding: .utf8) {
             connection.respond(with: jsonString + "\n")
         } else {
-            connection.respond(with: "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"reason\":\"\(denialReason)\"}}}\n")
+            let fallback = isAntigravity ? "{\"decision\":\"deny\",\"reason\":\"\(denialReason)\"}\n" : "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"deny\",\"reason\":\"\(denialReason)\"}}}\n"
+            connection.respond(with: fallback)
         }
 
         session.pendingPermission = nil
@@ -229,24 +248,36 @@ public final class AgentManager: ObservableObject {
             return
         }
 
-        var updatedInput: [String: Any] = session.rawToolInput ?? [:]
-        updatedInput["answers"] = answers
+        let isAntigravity = session.agentType == .antigravity
+        if isAntigravity {
+            // Antigravity tools receive overwrite or allow
+            let response: [String: Any] = [
+                "decision": "allow"
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: response),
+               let jsonString = String(data: data, encoding: .utf8) {
+                connection.respond(with: jsonString + "\n")
+            }
+        } else {
+            var updatedInput: [String: Any] = session.rawToolInput ?? [:]
+            updatedInput["answers"] = answers
 
-        let response: [String: Any] = [
-            "hookSpecificOutput": [
-                "hookEventName": "PermissionRequest",
-                "decision": [
-                    "behavior": "allow",
-                    "updatedInput": updatedInput
+            let response: [String: Any] = [
+                "hookSpecificOutput": [
+                    "hookEventName": "PermissionRequest",
+                    "decision": [
+                        "behavior": "allow",
+                        "updatedInput": updatedInput
+                    ]
                 ]
             ]
-        ]
 
-        if let data = try? JSONSerialization.data(withJSONObject: response),
-           let jsonString = String(data: data, encoding: .utf8) {
-            connection.respond(with: jsonString + "\n")
-        } else {
-            connection.respond(with: "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}\n")
+            if let data = try? JSONSerialization.data(withJSONObject: response),
+               let jsonString = String(data: data, encoding: .utf8) {
+                connection.respond(with: jsonString + "\n")
+            } else {
+                connection.respond(with: "{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"decision\":{\"behavior\":\"allow\"}}}\n")
+            }
         }
 
         session.pendingPermission = nil
@@ -377,32 +408,37 @@ public final class AgentManager: ObservableObject {
 
     private func formatToolDisplay(toolName: String, input: [String: Any]?) -> String {
         switch toolName {
-        case "Bash":
-            if let cmd = input?["command"] as? String {
+        case "Bash", "run_command":
+            if let cmd = (input?["command"] as? String) ?? (input?["CommandLine"] as? String) {
                 let firstLine = cmd.components(separatedBy: "\n").first ?? cmd
                 return "Bash: \(firstLine.prefix(40))"
             }
             return "Bash"
-        case "Edit":
-            if let path = input?["file_path"] as? String {
+        case "Edit", "edit_file":
+            if let path = (input?["file_path"] as? String) ?? (input?["Path"] as? String) {
                 let name = URL(fileURLWithPath: path).lastPathComponent
                 return "Editing \(name)"
             }
             return "Editing file"
-        case "Write":
-            if let path = input?["file_path"] as? String {
+        case "Write", "write_file":
+            if let path = (input?["file_path"] as? String) ?? (input?["Path"] as? String) {
                 let name = URL(fileURLWithPath: path).lastPathComponent
                 return "Writing \(name)"
             }
             return "Writing file"
-        case "Read":
-            if let path = input?["file_path"] as? String {
+        case "Read", "read_file":
+            if let path = (input?["file_path"] as? String) ?? (input?["Path"] as? String) {
                 let name = URL(fileURLWithPath: path).lastPathComponent
                 return "Reading \(name)"
             }
             return "Reading file"
-        case "AskUserQuestion":
+        case "AskUserQuestion", "ask_question":
             return "Asking question"
+        case "search_web":
+            if let query = input?["query"] as? String {
+                return "Search: \(query.prefix(35))"
+            }
+            return "Web Search"
         default:
             return toolName
         }
@@ -447,9 +483,16 @@ public final class AgentManager: ObservableObject {
 
     private func cleanupStaleSessions() {
         let now = Date()
+        for session in sessions {
+            // If running a tool for > 2 minutes with no events, clear tool and mark idle
+            if session.status == .running && now.timeIntervalSince(session.updatedAt) > 120 {
+                session.currentTool = nil
+                session.status = .idle
+            }
+        }
         sessions.removeAll { session in
-            (session.status == .completed || session.status == .error) &&
-            now.timeIntervalSince(session.updatedAt) > 3600
+            (session.status == .completed || session.status == .error || session.status == .idle) &&
+            now.timeIntervalSince(session.updatedAt) > 600
         }
         updateCounts()
     }

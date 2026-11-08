@@ -27,6 +27,11 @@ public final class AgentHookInstaller {
         return "\(home)/.claude/settings.json"
     }
 
+    public var antigravityHooksPath: String {
+        let home = fileManager.homeDirectoryForCurrentUser.path
+        return "\(home)/.gemini/config/hooks.json"
+    }
+
     private init() {}
 
     // MARK: - Status
@@ -36,7 +41,14 @@ public final class AgentHookInstaller {
         return fileManager.fileExists(atPath: claudeDir)
     }
 
-    public var areHooksInstalled: Bool {
+    public var isAntigravityInstalled: Bool {
+        let home = fileManager.homeDirectoryForCurrentUser.path
+        let geminiDir = "\(home)/.gemini"
+        let agyBin = "\(home)/.local/bin/agy"
+        return fileManager.fileExists(atPath: geminiDir) || fileManager.fileExists(atPath: agyBin)
+    }
+
+    public var areClaudeHooksInstalled: Bool {
         guard fileManager.fileExists(atPath: bridgeScriptPath) else { return false }
         guard fileManager.fileExists(atPath: claudeSettingsPath) else { return false }
 
@@ -62,19 +74,61 @@ public final class AgentHookInstaller {
         return false
     }
 
+    public var areAntigravityHooksInstalled: Bool {
+        guard fileManager.fileExists(atPath: bridgeScriptPath) else { return false }
+        guard fileManager.fileExists(atPath: antigravityHooksPath) else { return false }
+
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: antigravityHooksPath)),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+
+        return json["boring-notch"] != nil
+    }
+
+    public var areHooksInstalled: Bool {
+        return areClaudeHooksInstalled || areAntigravityHooksInstalled
+    }
+
     // MARK: - Installation
     public func ensureInstalledIfNeeded() {
-        if !areHooksInstalled && isClaudeCodeInstalled {
-            _ = installHooks()
+        if !areClaudeHooksInstalled && isClaudeCodeInstalled {
+            _ = installClaudeHooks()
+        }
+        if !areAntigravityHooksInstalled && isAntigravityInstalled {
+            _ = installAntigravityHooks()
         }
     }
 
     public func installHooks() -> Bool {
         guard createBridgeScript() else { return false }
+        var success = true
+        if isClaudeCodeInstalled {
+            success = configureClaudeSettings() && success
+        }
+        if isAntigravityInstalled {
+            success = configureAntigravityHooks() && success
+        }
+        return success
+    }
+
+    public func installClaudeHooks() -> Bool {
+        guard createBridgeScript() else { return false }
         return configureClaudeSettings()
     }
 
+    public func installAntigravityHooks() -> Bool {
+        guard createBridgeScript() else { return false }
+        return configureAntigravityHooks()
+    }
+
     public func uninstallHooks() -> Bool {
+        let claudeRemoved = uninstallClaudeHooks()
+        let antigravityRemoved = uninstallAntigravityHooks()
+        return claudeRemoved && antigravityRemoved
+    }
+
+    public func uninstallClaudeHooks() -> Bool {
         guard fileManager.fileExists(atPath: claudeSettingsPath) else { return true }
 
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: claudeSettingsPath)),
@@ -106,6 +160,27 @@ public final class AgentHookInstaller {
         return false
     }
 
+    public func uninstallAntigravityHooks() -> Bool {
+        guard fileManager.fileExists(atPath: antigravityHooksPath) else { return true }
+
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: antigravityHooksPath)),
+              var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return true
+        }
+
+        json.removeValue(forKey: "boring-notch")
+        if json.isEmpty {
+            try? fileManager.removeItem(atPath: antigravityHooksPath)
+            return true
+        }
+
+        if let updatedData = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]) {
+            try? updatedData.write(to: URL(fileURLWithPath: antigravityHooksPath))
+            return true
+        }
+        return false
+    }
+
     // MARK: - Bridge Script Generation
     private func createBridgeScript() -> Bool {
         try? fileManager.createDirectory(atPath: binDirectory, withIntermediateDirectories: true, attributes: nil)
@@ -117,6 +192,7 @@ public final class AgentHookInstaller {
         import sys
         import json
         import socket
+        import subprocess
 
         PRIMARY_SOCKET = os.path.expanduser("~/.boring-notch/run/boring-notch.sock")
         CONTAINER_SOCKET = os.path.expanduser("~/Library/Containers/theboringteam.boringnotch/Data/.boring-notch/run/boring-notch.sock")
@@ -128,15 +204,25 @@ public final class AgentHookInstaller {
                     return path
             return None
 
+        def is_auto_or_skip_permissions():
+            try:
+                pid = os.getppid()
+                for _ in range(4):
+                    if pid <= 1:
+                        break
+                    cmd = subprocess.check_output(["ps", "-p", str(pid), "-o", "args="], text=True).strip()
+                    if "--dangerously-skip-permissions" in cmd or "--auto" in cmd or "auto" in cmd.split():
+                        return True
+                    ppid_str = subprocess.check_output(["ps", "-p", str(pid), "-o", "ppid="], text=True).strip()
+                    pid = int(ppid_str)
+            except Exception:
+                pass
+            return False
+
         def main():
             # Read input from stdin
             raw_input = sys.stdin.read()
             if not raw_input.strip():
-                sys.exit(0)
-
-            sock_path = get_socket_path()
-            if not sock_path:
-                # Boring Notch is not running, exit quietly without blocking agent
                 sys.exit(0)
 
             try:
@@ -147,20 +233,45 @@ public final class AgentHookInstaller {
             # Tag source if argument provided
             if len(sys.argv) > 1:
                 payload["_source"] = sys.argv[1]
+            if len(sys.argv) > 2:
+                payload["_antigravity_event"] = sys.argv[2]
 
-            event_name = payload.get("hook_event_name") or payload.get("event", {}).get("type") or ""
-            is_blocking = (event_name in ["PermissionRequest", "pre_approval_request"])
+            source = payload.get("_source", "")
+            event_name = (
+                payload.get("_antigravity_event") or
+                payload.get("hook_event_name") or
+                payload.get("event", {}).get("type") or
+                ""
+            )
+
+            is_auto_skip = is_auto_or_skip_permissions()
+            if source == "antigravity" and event_name == "PreToolUse" and is_auto_skip:
+                is_blocking = False
+            elif event_name in ["PermissionRequest", "pre_approval_request"]:
+                is_blocking = True
+            elif source == "antigravity" and event_name == "PreToolUse":
+                is_blocking = True
+            else:
+                is_blocking = False
+
+            default_fallback = '{"decision": "allow"}\\n' if (source == "antigravity" and event_name == "PreToolUse") else "{}\\n"
+
+            sock_path = get_socket_path()
+            if not sock_path:
+                if source == "antigravity" and event_name == "PreToolUse":
+                    sys.stdout.write(default_fallback)
+                    sys.stdout.flush()
+                sys.exit(0)
 
             try:
                 sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                sock.settimeout(86400 if is_blocking else 5)
+                sock.settimeout(86400 if is_blocking else 2)
                 sock.connect(sock_path)
 
                 data = json.dumps(payload).encode("utf-8") + b"\\n"
                 sock.sendall(data)
 
                 if is_blocking:
-                    # Wait for response from Boring Notch
                     response = b""
                     while True:
                         chunk = sock.recv(4096)
@@ -172,10 +283,20 @@ public final class AgentHookInstaller {
                     if response:
                         sys.stdout.write(response.decode("utf-8"))
                         sys.stdout.flush()
+                    else:
+                        if source == "antigravity" and event_name == "PreToolUse":
+                            sys.stdout.write(default_fallback)
+                            sys.stdout.flush()
+                else:
+                    if source == "antigravity" and event_name == "PreToolUse":
+                        sys.stdout.write(default_fallback)
+                        sys.stdout.flush()
 
                 sock.close()
             except Exception:
-                pass
+                if source == "antigravity" and event_name == "PreToolUse":
+                    sys.stdout.write(default_fallback)
+                    sys.stdout.flush()
 
             sys.exit(0)
 
@@ -267,6 +388,87 @@ public final class AgentHookInstaller {
             return true
         } catch {
             print("[AgentHookInstaller] Failed to write settings.json: \(error)")
+            return false
+        }
+    }
+
+    // MARK: - Configure Antigravity ~/.gemini/config/hooks.json
+    private func configureAntigravityHooks() -> Bool {
+        let hooksURL = URL(fileURLWithPath: antigravityHooksPath)
+        let configDir = (antigravityHooksPath as NSString).deletingLastPathComponent
+        try? fileManager.createDirectory(atPath: configDir, withIntermediateDirectories: true, attributes: nil)
+
+        var rootConfig: [String: Any] = [:]
+        if fileManager.fileExists(atPath: antigravityHooksPath),
+           let existingData = try? Data(contentsOf: hooksURL),
+           let existingJson = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
+            rootConfig = existingJson
+
+            let backupPath = "\(antigravityHooksPath).backup"
+            try? existingData.write(to: URL(fileURLWithPath: backupPath))
+        }
+
+        let hookCommand = "'\(bridgeScriptPath)' antigravity"
+
+        // Antigravity hook structure
+        let boringNotchHook: [String: Any] = [
+            "enabled": true,
+            "SessionStart": [
+                [
+                    "command": "\(hookCommand) SessionStart",
+                    "type": "command",
+                    "timeout": 10
+                ]
+            ],
+            "PreInvocation": [
+                [
+                    "command": "\(hookCommand) PreInvocation",
+                    "type": "command",
+                    "timeout": 10
+                ]
+            ],
+            "PreToolUse": [
+                [
+                    "matcher": "*",
+                    "hooks": [
+                        [
+                            "command": "\(hookCommand) PreToolUse",
+                            "type": "command",
+                            "timeout": 86400
+                        ]
+                    ]
+                ]
+            ],
+            "PostToolUse": [
+                [
+                    "matcher": "*",
+                    "hooks": [
+                        [
+                            "command": "\(hookCommand) PostToolUse",
+                            "type": "command",
+                            "timeout": 10
+                        ]
+                    ]
+                ]
+            ],
+            "Stop": [
+                [
+                    "command": "\(hookCommand) Stop",
+                    "type": "command",
+                    "timeout": 10
+                ]
+            ]
+        ]
+
+        rootConfig["boring-notch"] = boringNotchHook
+
+        do {
+            let data = try JSONSerialization.data(withJSONObject: rootConfig, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: hooksURL)
+            print("[AgentHookInstaller] Successfully configured Antigravity hooks in \(antigravityHooksPath)")
+            return true
+        } catch {
+            print("[AgentHookInstaller] Failed to write antigravity hooks.json: \(error)")
             return false
         }
     }

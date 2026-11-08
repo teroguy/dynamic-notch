@@ -5,6 +5,7 @@
 //  Full-tab Weather View for Boring Notch matching NotchNook Pro aesthetics.
 //
 
+import AppKit
 import SwiftUI
 
 public struct WeatherNotchView: View {
@@ -306,6 +307,7 @@ public struct WeatherNotchView: View {
                     )
                 }
             }
+            .background(HorizontalScrollWheelView())
         }
     }
 
@@ -351,6 +353,7 @@ public struct WeatherNotchView: View {
                     )
                 }
             }
+            .background(HorizontalScrollWheelView())
         }
     }
 
@@ -398,6 +401,79 @@ public struct WeatherNotchView: View {
             return "+\(rounded)°"
         } else {
             return "\(rounded)°"
+        }
+    }
+}
+
+// MARK: - Horizontal Mouse Wheel Support for Forecast Strip
+private struct HorizontalScrollWheelView: NSViewRepresentable {
+    func makeNSView(context: Context) -> ScrollWheelHelperNSView {
+        ScrollWheelHelperNSView()
+    }
+
+    func updateNSView(_ nsView: ScrollWheelHelperNSView, context: Context) {}
+
+    final class ScrollWheelHelperNSView: NSView {
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                setupMonitorIfNeeded()
+            } else {
+                removeMonitor()
+            }
+        }
+
+        private func setupMonitorIfNeeded() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) { [weak self] event in
+                guard let self = self,
+                      let window = self.window,
+                      event.window === window,
+                      let scrollView = self.enclosingScrollView,
+                      let documentView = scrollView.documentView
+                else {
+                    return event
+                }
+
+                // Check if cursor is inside the forecast card area
+                let mouseInWindow = window.mouseLocationOutsideOfEventStream
+                let mouseInScroll = scrollView.convert(mouseInWindow, from: nil)
+                let activeRect = scrollView.bounds.insetBy(dx: -10, dy: -28)
+                guard activeRect.contains(mouseInScroll) else {
+                    return event
+                }
+
+                // Convert vertical mouse wheel scroll into horizontal scroll
+                if abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) {
+                    let clipView = scrollView.contentView
+                    let delta = event.hasPreciseScrollingDeltas
+                        ? event.scrollingDeltaY
+                        : event.scrollingDeltaY * 14.0
+
+                    let maxOffsetX = max(0, documentView.frame.width - clipView.bounds.width)
+                    var newOrigin = clipView.bounds.origin
+                    newOrigin.x = min(max(0, newOrigin.x - delta), maxOffsetX)
+
+                    clipView.scroll(to: newOrigin)
+                    scrollView.reflectScrolledClipView(clipView)
+                    return nil
+                }
+
+                return event
+            }
+        }
+
+        private func removeMonitor() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        deinit {
+            removeMonitor()
         }
     }
 }

@@ -657,7 +657,13 @@ struct ContentView: View {
     }
 
     private func handleUpGesture(translation: CGFloat, phase: NSEvent.Phase) {
-        guard vm.notchState == .open && !vm.isHoveringCalendar && coordinator.currentView != .agents && !vm.isPlayerDrawerOpen else { return }
+        guard vm.notchState == .open
+            && !vm.isHoveringCalendar
+            && coordinator.currentView != .agents
+            && coordinator.currentView != .weather
+            && coordinator.currentView != .calendar
+            && !vm.isPlayerDrawerOpen
+        else { return }
 
         withAnimation(animationSpring) {
             gestureProgress = (translation / Defaults[.gestureSensitivity]) * -20

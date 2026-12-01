@@ -11,6 +11,7 @@
 import AppKit
 import Combine
 import Foundation
+import Security
 import SwiftUI
 
 struct YandexQueueItem: Identifiable, Equatable {
@@ -34,10 +35,16 @@ struct YandexPlaylistItem: Identifiable, Equatable {
     var revision: Int
 }
 
+/// File-scope constants: static members of the @MainActor class are isolated, but the bridge
+/// installer runs off the main actor.
+private let yandexBridgeConsentKey = "com.theboringteam.boringnotch.yandexBridgeConsent"
+private let yandexBridgeTokenFile = "yandex-bridge.token"
+private let yandexMusicBundleID = "ru.yandex.desktop.music"
+
 @MainActor
 final class YandexMusicService: ObservableObject {
     static let shared = YandexMusicService()
-    static let yandexBundleID = "ru.yandex.desktop.music"
+    static let yandexBundleID = yandexMusicBundleID
     private static let bridgeURL = URL(string: "http://127.0.0.1:26539")!
 
     @Published var isYandexActive: Bool = false
@@ -56,19 +63,59 @@ final class YandexMusicService: ObservableObject {
     private var likedTrackIds: Set<String> = []
     private var lastResolvedQuery: String = ""
     private var cancellables = Set<AnyCancellable>()
-    private var pollTimer: Timer?
+    private var pollTask: Task<Void, Never>?
     private var bannerDismissTask: Task<Void, Never>?
+    /// Per-launch bearer token required by the injected Electron bridge.
+    private var bridgeToken: String = ""
 
     private init() {
+        prepareBridgeToken()
         Task {
             await initializeService()
         }
         setupObservers()
     }
 
+    private static var bridgeTokenPath: String {
+        (NSHomeDirectory() as NSString).appendingPathComponent(".boring-notch/run/\(yandexBridgeTokenFile)")
+    }
+
+    /// Generates this run's bearer token and publishes it to the injected bridge through a
+    /// user-only file. The bridge rejects any request that does not present it, so other local
+    /// processes (including web pages) can no longer read the session or trigger actions.
+    private func prepareBridgeToken() {
+        let directory = (Self.bridgeTokenPath as NSString).deletingLastPathComponent
+        try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let token: String
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess {
+            token = bytes.map { String(format: "%02x", $0) }.joined()
+        } else {
+            token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        }
+
+        bridgeToken = token
+        try? token.write(toFile: Self.bridgeTokenPath, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o600], ofItemAtPath: Self.bridgeTokenPath)
+    }
+
+    private func makeBridgeRequest(_ path: String, method: String = "GET", timeout: TimeInterval = 1.2) -> URLRequest {
+        var req = URLRequest(url: Self.bridgeURL.appendingPathComponent(path))
+        req.httpMethod = method
+        req.timeoutInterval = timeout
+        req.setValue("Bearer \(bridgeToken)", forHTTPHeaderField: "Authorization")
+        return req
+    }
+
+    private var isYandexAppRunning: Bool {
+        NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == Self.yandexBundleID }
+    }
+
     private func initializeService() async {
         ensureBridgeInstalledInBackground()
-        loadCredentialsFromLevelDB()
+        await loadCredentialsFromLevelDB()
         if !oauthToken.isEmpty {
             await fetchAccountAndLikes()
             await fetchPlaylists()
@@ -87,7 +134,7 @@ final class YandexMusicService: ObservableObject {
                     self.startPollingIfNeeded()
                     Task {
                         if self.oauthToken.isEmpty {
-                            self.loadCredentialsFromLevelDB()
+                            await self.loadCredentialsFromLevelDB()
                             await self.fetchAccountAndLikes()
                         }
                         if self.playlists.isEmpty {
@@ -117,6 +164,7 @@ final class YandexMusicService: ObservableObject {
                       app.bundleIdentifier == Self.yandexBundleID else { return }
                 self?.ensureBridgeInstalledInBackground()
                 Task { @MainActor in
+                    self?.startPollingIfNeeded()
                     try? await Task.sleep(for: .seconds(2))
                     await self?.syncState()
                 }
@@ -125,17 +173,42 @@ final class YandexMusicService: ObservableObject {
     }
 
     private func startPollingIfNeeded() {
-        guard pollTimer == nil else { return }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                await self?.syncState()
+        guard pollTask == nil else { return }
+        pollTask = Task { @MainActor [weak self] in
+            var interval: TimeInterval = 2.0
+            var failures = 0
+            while !Task.isCancelled {
+                guard let self = self else { return }
+
+                if !self.isYandexAppRunning {
+                    // Do not hit the bridge while the client is closed: that only logged
+                    // "Connection refused"/ATS violations every two seconds.
+                    failures = 0
+                    interval = 2.0
+                } else {
+                    await self.syncState()
+                    if self.isBridgeConnected {
+                        failures = 0
+                        interval = 2.0
+                    } else {
+                        failures += 1
+                        // 2s -> 4s -> 8s -> 16s -> 30s max
+                        interval = min(30.0, 2.0 * pow(2.0, Double(max(0, failures - 1))))
+                    }
+                }
+
+                do {
+                    try await Task.sleep(for: .seconds(interval))
+                } catch {
+                    return
+                }
             }
         }
     }
 
     private func stopPolling() {
-        pollTimer?.invalidate()
-        pollTimer = nil
+        pollTask?.cancel()
+        pollTask = nil
     }
 
     func showStatus(_ message: String) {
@@ -188,9 +261,7 @@ final class YandexMusicService: ObservableObject {
     }
 
     private func pollLocalBridge() async -> Bool {
-        let stateURL = Self.bridgeURL.appendingPathComponent("state")
-        var req = URLRequest(url: stateURL)
-        req.timeoutInterval = 1.2
+        let req = makeBridgeRequest("state")
 
         do {
             let (data, resp) = try await URLSession.shared.data(for: req)
@@ -286,7 +357,7 @@ final class YandexMusicService: ObservableObject {
     func toggleLike() {
         Task {
             if oauthToken.isEmpty {
-                loadCredentialsFromLevelDB()
+                await loadCredentialsFromLevelDB()
                 await fetchAccountAndLikes()
             }
             if currentTrackId.isEmpty {
@@ -375,7 +446,7 @@ final class YandexMusicService: ObservableObject {
     func addCurrentTrackToPlaylist(_ playlist: YandexPlaylistItem) {
         Task {
             if oauthToken.isEmpty || userId.isEmpty {
-                loadCredentialsFromLevelDB()
+                await loadCredentialsFromLevelDB()
                 await fetchAccountAndLikes()
             }
             if currentTrackId.isEmpty || currentAlbumId.isEmpty {
@@ -464,10 +535,7 @@ final class YandexMusicService: ObservableObject {
     }
 
     private func sendBridgeAction(_ payload: [String: Any]) async -> Bool {
-        let actionURL = Self.bridgeURL.appendingPathComponent("action")
-        var req = URLRequest(url: actionURL)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 1.5
+        var req = makeBridgeRequest("action", method: "POST", timeout: 1.5)
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
@@ -528,7 +596,7 @@ final class YandexMusicService: ObservableObject {
 
     func fetchPlaylists() async {
         if oauthToken.isEmpty {
-            loadCredentialsFromLevelDB()
+            await loadCredentialsFromLevelDB()
         }
         if userId.isEmpty {
             await fetchAccountAndLikes()
@@ -563,7 +631,7 @@ final class YandexMusicService: ObservableObject {
     private func resolveTrackViaAPI(title: String, artist: String) async {
         guard !title.isEmpty else { return }
         if oauthToken.isEmpty {
-            loadCredentialsFromLevelDB()
+            await loadCredentialsFromLevelDB()
         }
         let query = "\(title) \(artist)".trimmingCharacters(in: .whitespacesAndNewlines)
         guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
@@ -600,9 +668,20 @@ final class YandexMusicService: ObservableObject {
 
     // MARK: - LevelDB Snappy Token Extraction
 
-    private func loadCredentialsFromLevelDB() {
+    /// Loads the OAuth token and UID off the main actor: the scan performs thousands of
+    /// Snappy decompression attempts over Chromium's LevelDB files and used to freeze the UI.
+    private func loadCredentialsFromLevelDB() async {
+        let credentials = await Task.detached(priority: .utility) {
+            Self.scanLevelDBForCredentials()
+        }.value
+
+        if !credentials.token.isEmpty { oauthToken = credentials.token }
+        if !credentials.uid.isEmpty { userId = credentials.uid }
+    }
+
+    nonisolated private static func scanLevelDBForCredentials() -> (token: String, uid: String) {
         let ldbPath = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/YandexMusic/Local Storage/leveldb")
-        guard let files = try? FileManager.default.contentsOfDirectory(atPath: ldbPath) else { return }
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath: ldbPath) else { return ("", "") }
 
         var foundTokens: [String] = []
         var foundUid: String = ""
@@ -651,15 +730,10 @@ final class YandexMusicService: ObservableObject {
             }
         }
 
-        if let bestToken = foundTokens.last {
-            self.oauthToken = bestToken
-        }
-        if !foundUid.isEmpty {
-            self.userId = foundUid
-        }
+        return (foundTokens.last ?? "", foundUid)
     }
 
-    private static func snappyDecompress(_ data: Data) -> Data? {
+    nonisolated private static func snappyDecompress(_ data: Data) -> Data? {
         let bytes = [UInt8](data)
         let n = bytes.count
         var pos = 0
@@ -730,13 +804,47 @@ final class YandexMusicService: ObservableObject {
 
     func ensureBridgeInstalledInBackground() {
         Task.detached(priority: .utility) {
-            Self.installOrRepairBridgeIfNeeded()
+            await Self.installOrRepairBridgeIfNeeded()
         }
     }
 
-    nonisolated private static func installOrRepairBridgeIfNeeded() {
+    /// Patching rewrites and re-signs a third-party application, so it requires explicit
+    /// consent. The answer is remembered; declining stops every future repair attempt.
+    nonisolated private static func ensureBridgeConsent() async -> Bool {
+        let defaults = UserDefaults.standard
+        switch defaults.string(forKey: yandexBridgeConsentKey) {
+        case "granted":
+            return true
+        case "denied":
+            return false
+        default:
+            break
+        }
+
+        let approved = await presentBridgeConsentAlert()
+        defaults.set(approved ? "granted" : "denied", forKey: yandexBridgeConsentKey)
+        return approved
+    }
+
+    @MainActor
+    private static func presentBridgeConsentAlert() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Yandex Music integration"
+        alert.informativeText = "Boring Notch needs to modify Yandex Music app to enable integration. This will invalidate its code signature. Proceed?"
+        alert.addButton(withTitle: "Proceed")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    nonisolated private static func installOrRepairBridgeIfNeeded() async {
         let asarPath = "/Applications/Яндекс Музыка.app/Contents/Resources/app.asar"
         guard FileManager.default.fileExists(atPath: asarPath) else { return }
+        // Only integrate while the client is actually running: this keeps the consent prompt
+        // from appearing on cold start for a feature the user is not using yet.
+        guard NSWorkspace.shared.runningApplications.contains(where: {
+            $0.bundleIdentifier == yandexMusicBundleID
+        }) else { return }
+        guard await ensureBridgeConsent() else { return }
 
         let binDir = (NSHomeDirectory() as NSString).appendingPathComponent(".boring-notch/bin")
         try? FileManager.default.createDirectory(atPath: binDir, withIntermediateDirectories: true)
@@ -755,15 +863,23 @@ import sys
 APP_PATH = "/Applications/Яндекс Музыка.app"
 ASAR_PATH = os.path.join(APP_PATH, "Contents/Resources/app.asar")
 PLIST_PATH = os.path.join(APP_PATH, "Contents/Info.plist")
-OLD_MARKER = "/* BORING_NOTCH_YM_BRIDGE_V1 */"
-MARKER = "/* BORING_NOTCH_YM_BRIDGE_V2 */"
+OLD_MARKER = "/* BORING_NOTCH_YM_BRIDGE_V2 */"
+MARKER = "/* BORING_NOTCH_YM_BRIDGE_V3 */"
 
 BRIDGE_CODE = """
-/* BORING_NOTCH_YM_BRIDGE_V2 */
+/* BORING_NOTCH_YM_BRIDGE_V3 */
 ;(function() {
   try {
     const http = require('node:http');
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const nodePath = require('node:path');
     const electron = require('electron');
+
+    const TOKEN_PATH = nodePath.join(os.homedir(), '.boring-notch', 'run', 'yandex-bridge.token');
+    const readBridgeToken = () => {
+      try { return fs.readFileSync(TOKEN_PATH, 'utf8').trim(); } catch (e) { return ''; }
+    };
 
     const INJECT_HELPER = `
       (function() {
@@ -942,7 +1058,16 @@ BRIDGE_CODE = """
 
     const server = http.createServer(async (req, res) => {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Access-Control-Allow-Origin', '*');
+      // Deliberately no Access-Control-Allow-Origin: this port is not a browser API.
+      // Every request must carry the per-session bearer token that Boring Notch wrote,
+      // otherwise any local process (or web page) could read the session and drive it.
+      const expectedToken = readBridgeToken();
+      const authHeader = String(req.headers['authorization'] || '');
+      if (!expectedToken || authHeader !== ('Bearer ' + expectedToken)) {
+        res.writeHead(401);
+        res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
+        return;
+      }
       try {
         const wins = electron.BrowserWindow.getAllWindows();
         const win = wins.find(w => !w.isDestroyed()) || wins[0];

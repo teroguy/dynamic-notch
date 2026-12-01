@@ -7,6 +7,12 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Used to adjust per-application audio volume in the notch mixer.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Used to show local weather in the notch</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Used to show local weather in the notch</string>
 	<key>SUEnableDownloaderService</key>
 	<true/>
 	<key>SUEnableInstallerLauncherService</key>

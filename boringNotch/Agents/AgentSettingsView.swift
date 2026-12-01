@@ -10,7 +10,6 @@ import Defaults
 import SwiftUI
 
 public struct AgentSettingsView: View {
-    @ObservedObject var agentManager = AgentManager.shared
     @State private var hookInstaller = AgentHookInstaller.shared
     @State private var claudeHooksInstalled: Bool = false
     @State private var antigravityHooksInstalled: Bool = false
@@ -130,9 +129,19 @@ public struct AgentSettingsView: View {
                     }
 
                     if antigravityHooksInstalled {
-                        Toggle("Запрашивать подтверждение действий в челке", isOn: $antigravityRequireToolApproval)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Toggle(
+                                "Запрашивать подтверждение изменяющих действий в чёлке",
+                                isOn: $antigravityRequireToolApproval
+                            )
                             .font(.system(size: 11))
                             .foregroundColor(.secondary)
+
+                            Text("Режим Turbo/Review в Antigravity IDE не передаётся в хуки. Включайте это только для явного подтверждения команд и изменений; чтение файлов и поиск никогда не блокируются.")
+                                .font(.system(size: 9.5))
+                                .foregroundColor(.gray)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 .padding(14)
@@ -214,7 +223,32 @@ public struct AgentSettingsView: View {
                         Spacer()
 
                         Button(action: {
-                            sendTestEvent()
+                            sendBridgeTest(event: "PermissionRequest", toolName: "Bash", toolInput: [
+                                "command": "echo Boring Notch approval test",
+                                "description": "Test approval round-trip"
+                            ])
+                        }) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "checkmark.shield.fill")
+                                Text("Тестовый аппрув")
+                            }
+                            .font(.system(size: 11))
+                        }
+
+                        Button(action: {
+                            sendBridgeTest(event: "PreToolUse", toolName: "AskUserQuestion", toolInput: [
+                                "questions": [
+                                    [
+                                        "header": "Проверка",
+                                        "question": "Ответьте из чёлки, чтобы проверить связь?",
+                                        "options": [
+                                            ["label": "Да", "description": "Мост работает"],
+                                            ["label": "Нет", "description": "Нужно проверить хуки"]
+                                        ],
+                                        "multiSelect": false
+                                    ]
+                                ]
+                            ])
                         }) {
                             HStack(spacing: 4) {
                                 Image(systemName: "play.fill")
@@ -256,10 +290,10 @@ public struct AgentSettingsView: View {
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                         agentBadge(name: "Antigravity CLI (agy)", icon: "atom", color: Color(red: 0.25, green: 0.52, blue: 0.95))
                         agentBadge(name: "Claude Code", icon: "sparkles", color: .orange)
-                        agentBadge(name: "OpenAI Codex", icon: "cpu", color: .green)
-                        agentBadge(name: "Gemini CLI", icon: "diamond.fill", color: .blue)
-                        agentBadge(name: "Cursor Agent", icon: "cursorarrow.rays", color: .purple)
-                        agentBadge(name: "OpenCode", icon: "chevron.left.forwardslash.chevron.right", color: .yellow)
+                        agentBadge(name: "OpenAI Codex", icon: "cpu", color: .green, comingSoon: true)
+                        agentBadge(name: "Gemini CLI", icon: "diamond.fill", color: .blue, comingSoon: true)
+                        agentBadge(name: "Cursor Agent", icon: "cursorarrow.rays", color: .purple, comingSoon: true)
+                        agentBadge(name: "OpenCode", icon: "chevron.left.forwardslash.chevron.right", color: .yellow, comingSoon: true)
                     }
                 }
                 .padding(14)
@@ -273,7 +307,7 @@ public struct AgentSettingsView: View {
         }
     }
 
-    private func agentBadge(name: String, icon: String, color: Color) -> some View {
+    private func agentBadge(name: String, icon: String, color: Color, comingSoon: Bool = false) -> some View {
         HStack(spacing: 8) {
             Image(systemName: icon)
                 .foregroundColor(color)
@@ -282,37 +316,84 @@ public struct AgentSettingsView: View {
                 .font(.system(size: 12))
                 .foregroundColor(.white)
             Spacer()
+            if comingSoon {
+                Text("Скоро")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundColor(.gray)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.white.opacity(0.08)))
+            }
         }
+        .opacity(comingSoon ? 0.6 : 1)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.03)))
     }
 
-    private func sendTestEvent() {
-        let dummySessionId = "test-session-\(UUID().uuidString.prefix(6))"
-        let questions: [String: Any] = [
-            "questions": [
-                [
-                    "header": "Deployment",
-                    "question": "Where would you like to deploy this release?",
-                    "options": [
-                        ["label": "Production (Recommended)", "description": "Deploy to main cluster"],
-                        ["label": "Staging", "description": "Deploy to staging environment for testing"],
-                        ["label": "Local Docker", "description": "Run locally in containers"]
-                    ],
-                    "multiSelect": false
-                ]
-            ]
-        ]
+    /// Exercises the real socket round-trip through `boring-notch-bridge`, exactly as
+    /// Claude Code would invoke it. This catches installation/version drift that an
+    /// in-process dummy call would hide.
+    private func sendBridgeTest(event: String, toolName: String, toolInput: [String: Any]) {
+        let bridgePath = hookInstaller.bridgeScriptPath
+        guard FileManager.default.fileExists(atPath: bridgePath) else {
+            statusMessage = "Сначала установите хуки: \(bridgePath) не найден."
+            return
+        }
+        guard AgentServer.shared.isRunning else {
+            statusMessage = "Сервер агентов не запущен — включите интеграцию с агентами."
+            return
+        }
 
-        let dummyConn = AgentPendingConnection(fileDescriptor: -1, sessionId: dummySessionId)
-        agentManager.handlePermissionRequest(
-            sessionId: dummySessionId,
-            source: "claude",
-            cwd: FileManager.default.currentDirectoryPath,
-            toolName: "AskUserQuestion",
-            toolInput: questions,
-            pendingConnection: dummyConn
-        )
+        let payload: [String: Any] = [
+            "hook_event_name": event,
+            "session_id": "notch-test-\(UUID().uuidString.prefix(6))",
+            "tool_name": toolName,
+            "tool_input": toolInput,
+            "cwd": FileManager.default.currentDirectoryPath
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["python3", bridgePath, "claude"]
+
+        let stdin = Pipe()
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.standardInput = stdin
+        process.standardOutput = stdout
+        process.standardError = stderr
+
+        process.terminationHandler = { _ in
+            let output = String(
+                data: stdout.fileHandleForReading.readDataToEndOfFile(),
+                encoding: .utf8
+            )?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let diagnostics = String(
+                data: stderr.fileHandleForReading.readDataToEndOfFile(),
+                encoding: .utf8
+            )?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+            DispatchQueue.main.async {
+                if !output.isEmpty {
+                    // Surface the actual hook decision so the round-trip is verifiable.
+                    statusMessage = "Мост вернул: \(output)"
+                } else if !diagnostics.isEmpty {
+                    statusMessage = "Мост: \(diagnostics)"
+                } else {
+                    statusMessage = "Мост завершился без ответа."
+                }
+            }
+        }
+
+        do {
+            try process.run()
+            stdin.fileHandleForWriting.write(data)
+            try? stdin.fileHandleForWriting.close()
+            statusMessage = "Тест отправлен через boring-notch-bridge — ответьте в чёлке."
+        } catch {
+            statusMessage = "Не удалось запустить мост: \(error.localizedDescription)"
+        }
     }
 }

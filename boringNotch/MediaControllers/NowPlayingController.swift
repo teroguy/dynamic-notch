@@ -107,9 +107,10 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
             }
         }
         
-        if let process = self.process {
-            if process.isRunning {
-                process.terminate()
+        if let process = self.process, process.isRunning {
+            process.terminate()
+            // Never block the main thread (deinit can run on it) waiting for the child to exit.
+            DispatchQueue.global(qos: .utility).async {
                 process.waitUntilExit()
             }
         }
@@ -193,12 +194,18 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
             let scriptURL = Bundle.main.url(forResource: "mediaremote-adapter", withExtension: "pl"),
             let frameworkPath = Bundle.main.privateFrameworksPath?.appending("/MediaRemoteAdapter.framework")
         else {
-            assertionFailure("Could not find mediaremote-adapter.pl script or framework path")
+            print("[NowPlayingController] WARNING: Could not find mediaremote-adapter.pl script or framework path")
             return
         }
         
         process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
         process.arguments = [scriptURL.path, frameworkPath, "stream"]
+        process.qualityOfService = .utility
+        // The adapter forks a watchdog that terminates the stream once this PID disappears,
+        // so a SIGKILLed app never leaves an orphaned perl process behind.
+        var environment = ProcessInfo.processInfo.environment
+        environment["MEDIAREMOTEADAPTER_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
+        process.environment = environment
         
         let pipeHandler = JSONLinesPipeHandler()
         process.standardOutput = await pipeHandler.getPipe()
@@ -212,7 +219,10 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
                 await self?.processJSONStream()
             }
         } catch {
-            assertionFailure("Failed to launch mediaremote-adapter.pl: \(error)")
+            print("[NowPlayingController] WARNING: Failed to launch mediaremote-adapter.pl: \(error)")
+            self.process = nil
+            self.pipeHandler = nil
+            streamTask = nil
         }
     }
 
@@ -351,6 +361,8 @@ actor JSONLinesPipeHandler {
     private let pipe: Pipe
     private let fileHandle: FileHandle
     private var buffer = ""
+    /// In-flight read, kept so `close()` can always resume it instead of leaking the continuation.
+    private var pendingContinuation: CheckedContinuation<Data, Error>?
     
     init() {
         self.pipe = Pipe()
@@ -405,22 +417,31 @@ actor JSONLinesPipeHandler {
     
     private func readData() async throws -> Data {
         return try await withCheckedThrowingContinuation { continuation in
-            
-            fileHandle.readabilityHandler = { handle in
+            self.pendingContinuation = continuation
+
+            fileHandle.readabilityHandler = { [weak self] handle in
                 let data = handle.availableData
                 handle.readabilityHandler = nil
-                continuation.resume(returning: data)
+                guard let self = self else { return }
+                Task { await self.resumePendingRead(with: data) }
             }
         }
     }
+
+    private func resumePendingRead(with data: Data) {
+        guard let continuation = pendingContinuation else { return }
+        pendingContinuation = nil
+        continuation.resume(returning: data)
+    }
     
     func close() async {
-        do {
-            fileHandle.readabilityHandler = nil
-            try fileHandle.close()
-            try pipe.fileHandleForWriting.close()
-        } catch {
-            print("Error closing pipe handler: \(error)")
+        // Resume a blocked read first: a suspended continuation would hang the stream task forever.
+        if let continuation = pendingContinuation {
+            pendingContinuation = nil
+            continuation.resume(throwing: CancellationError())
         }
+        fileHandle.readabilityHandler = nil
+        try? fileHandle.close()
+        try? pipe.fileHandleForWriting.close()
     }
 }

@@ -74,6 +74,16 @@ enum MusicPlayerImageSizes {
                 notchHeight = screen.frame.maxY - screen.visibleFrame.maxY
             }
         }
+
+        // An auto-hidden menu bar makes `frame.maxY - visibleFrame.maxY` equal to zero,
+        // which would collapse the closed notch to nothing. Fall back to real geometry.
+        if notchHeight <= 0 {
+            if screen.safeAreaInsets.top > 0 {
+                notchHeight = screen.safeAreaInsets.top
+            } else {
+                notchHeight = max(CGFloat(Defaults[.nonNotchHeight]), 24)
+            }
+        }
     }
 
     return .init(width: notchWidth, height: notchHeight)

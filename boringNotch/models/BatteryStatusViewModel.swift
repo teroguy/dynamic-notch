@@ -23,7 +23,7 @@ class BatteryStatusViewModel: ObservableObject {
     @Published private(set) var statusText: String = ""
 
     private let managerBattery = BatteryActivityManager.shared
-    private var managerBatteryId: Int?
+    private var managerBatteryId: UUID?
 
     static let shared = BatteryStatusViewModel()
 
@@ -129,7 +129,7 @@ class BatteryStatusViewModel: ObservableObject {
 
     deinit {
         print("🔌 Cleaning up battery monitoring...")
-        if let managerBatteryId: Int = managerBatteryId {
+        if let managerBatteryId: UUID = managerBatteryId {
             managerBattery.removeObserver(byId: managerBatteryId)
         }
     }

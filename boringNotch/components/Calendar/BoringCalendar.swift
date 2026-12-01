@@ -65,12 +65,11 @@ struct MonthCalendarGridView: View {
     }
 
     private var weekdayLetters: [String] {
-        let isRussian = Locale.current.language.languageCode?.identifier == "ru" || Locale.preferredLanguages.first?.hasPrefix("ru") == true
-        if isRussian {
-            return ["П", "В", "С", "Ч", "П", "С", "В"]
-        } else {
-            return ["M", "T", "W", "T", "F", "S", "S"]
-        }
+        // The grid starts on Monday; the calendar's symbol arrays start with the
+        // locale's first weekday, so rotate to index 1...6, 0 and let the locale decide.
+        let symbols = Calendar.current.veryShortStandaloneWeekdaySymbols
+        guard symbols.count == 7 else { return [] }
+        return (1...7).map { symbols[$0 % 7] }
     }
 
     private var monthAbbr: String {
@@ -194,13 +193,11 @@ struct AgendaColumnView: View {
     }
 
     private var emptyTitle: String {
-        let isRussian = Locale.current.language.languageCode?.identifier == "ru" || Locale.preferredLanguages.first?.hasPrefix("ru") == true
-        return isRussian ? "На этот день нет событий" : "No events for this day"
+        String(localized: "No events")
     }
 
     private var emptySubtitle: String {
-        let isRussian = Locale.current.language.languageCode?.identifier == "ru" || Locale.preferredLanguages.first?.hasPrefix("ru") == true
-        return isRussian ? "Отдыхайте и наслаждайтесь временем!" : "Enjoy your free time!"
+        String(localized: "Enjoy your free time!")
     }
 
     // Group events for selected day and upcoming days
@@ -305,67 +302,68 @@ struct NotchNookAgendaCard: View {
     }
 
     var body: some View {
-        Button(action: {
+        // A Button wrapped around the "Join" Button is invalid; use a tap gesture on the
+        // card and let the inner button keep its own hit area.
+        HStack(spacing: 8) {
+            // Vertical Accent Bar
+            Capsule()
+                .fill(eventColor)
+                .frame(width: 3.5, height: 28)
+
+            // Title and Time
+            VStack(alignment: .leading, spacing: 2) {
+                Text(event.title)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundColor(eventColor.ensureMinimumBrightness(factor: 0.85))
+                    .lineLimit(1)
+
+                HStack(spacing: 4) {
+                    if event.isAllDay {
+                        Text(allDayText)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundColor(eventColor.opacity(0.8))
+                    } else {
+                        Text("\(event.start.formatted(date: .omitted, time: .shortened)) – \(event.end.formatted(date: .omitted, time: .shortened))")
+                            .font(.system(size: 10))
+                            .foregroundColor(eventColor.opacity(0.8))
+                    }
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            // 1-Click "Join" Button (Green capsule)
+            if let meeting = event.meetingInfo {
+                Button(action: {
+                    NSWorkspace.shared.open(meeting.url)
+                }) {
+                    Text("Join")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color(red: 0.15, green: 0.78, blue: 0.45)))
+                }
+                .buttonStyle(PlainButtonStyle())
+                .help("Join meeting: \(meeting.service.rawValue)")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(eventColor.opacity(0.13))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .stroke(eventColor.opacity(0.28), lineWidth: 0.6)
+                )
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
             if let url = event.calendarAppURL() {
                 openURL(url)
             }
-        }) {
-            HStack(spacing: 8) {
-                // Vertical Accent Bar
-                Capsule()
-                    .fill(eventColor)
-                    .frame(width: 3.5, height: 28)
-
-                // Title and Time
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(event.title)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundColor(eventColor.ensureMinimumBrightness(factor: 0.85))
-                        .lineLimit(1)
-
-                    HStack(spacing: 4) {
-                        if event.isAllDay {
-                            Text(allDayText)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundColor(eventColor.opacity(0.8))
-                        } else {
-                            Text("\(event.start.formatted(date: .omitted, time: .shortened)) – \(event.end.formatted(date: .omitted, time: .shortened))")
-                                .font(.system(size: 10))
-                                .foregroundColor(eventColor.opacity(0.8))
-                        }
-                    }
-                }
-
-                Spacer(minLength: 4)
-
-                // 1-Click "Join" Button (Green capsule)
-                if let meeting = event.meetingInfo {
-                    Button(action: {
-                        NSWorkspace.shared.open(meeting.url)
-                    }) {
-                        Text("Join")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(Color(red: 0.15, green: 0.78, blue: 0.45)))
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                    .help("Join meeting: \(meeting.service.rawValue)")
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(eventColor.opacity(0.13))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .stroke(eventColor.opacity(0.28), lineWidth: 0.6)
-                    )
-            )
         }
-        .buttonStyle(PlainButtonStyle())
     }
 }
 
@@ -397,6 +395,11 @@ public struct CalendarFullView: View {
         }
         .onAppear {
             Task {
+                // Users who skipped the onboarding step never granted calendar access,
+                // which left the tab permanently empty.
+                if calendarManager.calendarAuthorizationStatus == .notDetermined {
+                    await calendarManager.checkCalendarAuthorization()
+                }
                 await calendarManager.updateCurrentDate(Date.now)
                 selectedDate = Date.now
             }
@@ -407,12 +410,13 @@ public struct CalendarFullView: View {
 // Compact embedding in Home View (next to Music Player)
 struct CalendarView: View {
     @ObservedObject private var coordinator = BoringViewCoordinator.shared
+    @EnvironmentObject var vm: BoringViewModel
     @State private var today = Date.now
 
     var body: some View {
         Button(action: {
             withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
-                coordinator.currentView = .calendar
+                coordinator.setView(.calendar, for: vm.screenUUID)
             }
         }) {
             AgendaColumnView(selectedDate: $today)

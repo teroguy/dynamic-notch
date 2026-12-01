@@ -25,7 +25,10 @@ public struct AgentNotchView: View {
                 emptyStateView
             } else {
                 headerBar
-                if agentManager.sessions.count <= 2 {
+                // Two sessions can already overflow once one of them expands into an
+                // approval/question card, so scroll whenever there is any pending
+                // attention rather than only above two sessions.
+                if agentManager.sessions.count <= 1 && agentManager.pendingApprovalCount == 0 {
                     VStack(spacing: 8) {
                         ForEach(agentManager.sessions) { session in
                             AgentSessionCardView(session: session)
@@ -232,7 +235,9 @@ public struct AgentSessionCardView: View {
                                 .foregroundColor(session.status.statusColor)
                                 .lineLimit(1)
                         }
-                        .frame(width: 96, height: 22)
+                        .padding(.horizontal, 8)
+                        .frame(minWidth: 96, minHeight: 22)
+                        .fixedSize(horizontal: true, vertical: false)
                         .background(Capsule().fill(session.status.statusColor.opacity(0.15)))
 
                         // "В терминал" Button
@@ -307,7 +312,7 @@ public struct AgentSessionCardView: View {
 
             // Pending Approval or Question Content
             if let req = session.pendingPermission {
-                if req.toolName == "AskUserQuestion" || session.status == .waitingForAnswer {
+                if req.isQuestion || session.status == .waitingForAnswer {
                     AgentQuestionCardView(session: session, request: req)
                 } else {
                     AgentApprovalCardView(session: session, request: req)
@@ -440,25 +445,88 @@ public struct AgentQuestionCardView: View {
 
     @State private var customAnswer: String = ""
     @State private var showCustomField: Bool = false
-    @State private var answeredOption: String?
+    /// Answers collected for every question, keyed by `AgentQuestion.id`. With more
+    /// than one question (or a multi-select question) they are submitted together.
+    @State private var answers: [String: String] = [:]
+    /// Checked options for multi-select questions, keyed by question id.
+    @State private var multiSelection: [String: Set<String>] = [:]
     @FocusState private var isFieldFocused: Bool
 
+    private var questions: [AgentQuestion] { request.questions ?? [] }
+
+    /// A single simple question can be answered with one click; anything richer gets
+    /// an explicit submit so no follow-up question is ever discarded.
+    private var requiresExplicitSubmit: Bool {
+        questions.count > 1 || questions.contains(where: { $0.multiSelect })
+    }
+
+    private var trimmedCustomAnswer: String {
+        customAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var allAnswered: Bool {
+        guard !questions.isEmpty else { return !trimmedCustomAnswer.isEmpty }
+        return questions.allSatisfy { !(answers[$0.id] ?? "").isEmpty }
+    }
+
     private func submitCustom() {
-        guard !customAnswer.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        SharingStateManager.shared.preventNotchClose = false
+        let value = trimmedCustomAnswer
+        guard !value.isEmpty else { return }
+
+        // Some agents ask for free-form input without a questions array at all.
+        if questions.isEmpty {
+            SharingStateManager.shared.releaseNotchLock(owner: .agentQuestion)
+            customAnswer = ""
+            showCustomField = false
+            isFieldFocused = false
+            agentManager.answerQuestion(session: session, answers: ["answer": value])
+            return
+        }
+
+        if let firstUnanswered = questions.first(where: { (answers[$0.id] ?? "").isEmpty })
+            ?? questions.first {
+            answers[firstUnanswered.id] = value
+        }
+        let ready = allAnswered
+        customAnswer = ""
         showCustomField = false
         isFieldFocused = false
-        var answersMap: [String: String] = [:]
-        if let firstQ = request.questions?.first {
-            answersMap[firstQ.question] = customAnswer
-            if !firstQ.header.isEmpty {
-                answersMap[firstQ.header] = customAnswer
-            }
+
+        if ready {
+            submitAllAnswers()
         } else {
-            answersMap["answer"] = customAnswer
+            SharingStateManager.shared.releaseNotchLock(owner: .agentQuestion)
         }
+    }
+
+    private func submitAllAnswers() {
+        guard allAnswered else { return }
+        SharingStateManager.shared.releaseNotchLock(owner: .agentQuestion)
+
+        var answersMap: [String: String] = [:]
+        for question in questions {
+            guard let answer = answers[question.id], !answer.isEmpty else { continue }
+            answersMap[question.question] = answer
+            if !question.header.isEmpty {
+                answersMap[question.header] = answer
+            }
+        }
+        if answersMap.isEmpty, !trimmedCustomAnswer.isEmpty {
+            answersMap["answer"] = trimmedCustomAnswer
+        }
+
+        // Answering transitions the card back to "В процессе"; the notch is not
+        // slammed shut through an unrelated sharing notification.
         agentManager.answerQuestion(session: session, answers: answersMap)
-        NotificationCenter.default.post(name: .sharingDidFinish, object: nil)
+    }
+
+    private func selectOption(_ option: AgentQuestionOption, for question: AgentQuestion) {
+        withAnimation {
+            answers[question.id] = option.label
+        }
+        if !requiresExplicitSubmit {
+            submitAllAnswers()
+        }
     }
 
     public var body: some View {
@@ -468,13 +536,13 @@ public struct AgentQuestionCardView: View {
                 Image(systemName: "questionmark.circle.fill")
                     .foregroundColor(.purple)
                     .font(.system(size: 11, weight: .bold))
-                Text("Claude Code Question — click an option to reply directly:")
+                Text("\(session.agentType.displayName) — выберите или введите ответ:")
                     .font(.system(size: 10, weight: .medium))
                     .foregroundColor(.purple.opacity(0.9))
                 Spacer()
             }
 
-            if let questions = request.questions, !questions.isEmpty {
+            if !questions.isEmpty {
                 ForEach(questions) { q in
                     singleQuestionView(q)
                 }
@@ -482,6 +550,27 @@ public struct AgentQuestionCardView: View {
                 Text(request.description ?? "Agent is asking for your input:")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(.white)
+            }
+
+            if requiresExplicitSubmit {
+                Button(action: {
+                    submitAllAnswers()
+                }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "paperplane.fill")
+                            .font(.system(size: 9, weight: .bold))
+                        Text("Отправить")
+                            .font(.system(size: 10, weight: .bold))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color.purple))
+                }
+                .buttonStyle(PlainButtonStyle())
+                .disabled(!allAnswered)
+                .opacity(allAnswered ? 1 : 0.5)
+                .padding(.top, 2)
             }
 
             // Custom Answer Input Toggle
@@ -535,10 +624,16 @@ public struct AgentQuestionCardView: View {
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.purple.opacity(0.12)))
         .onChange(of: isFieldFocused) { _, focused in
-            SharingStateManager.shared.preventNotchClose = focused
+            // Scoped lock: never write the shared flag directly, or an unrelated File Share
+            // session would lose its own hold on the notch.
+            if focused {
+                SharingStateManager.shared.acquireNotchLock(owner: .agentQuestion)
+            } else {
+                SharingStateManager.shared.releaseNotchLock(owner: .agentQuestion)
+            }
         }
         .onDisappear {
-            SharingStateManager.shared.preventNotchClose = false
+            SharingStateManager.shared.releaseNotchLock(owner: .agentQuestion)
         }
     }
 
@@ -560,23 +655,27 @@ public struct AgentQuestionCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            // Option buttons
+            // Options: single-select answers immediately unless the request has
+            // several questions; multi-select toggles checkboxes for a single submit.
             VStack(spacing: 5) {
                 ForEach(q.options) { option in
+                    let isSelected = q.multiSelect
+                        ? (multiSelection[q.id]?.contains(option.label) ?? false)
+                        : (answers[q.id] == option.label)
                     Button(action: {
-                        withAnimation {
-                            answeredOption = option.label
+                        if q.multiSelect {
+                            toggleMultiSelection(option.label, for: q)
+                        } else {
+                            selectOption(option, for: q)
                         }
-                        SharingStateManager.shared.preventNotchClose = false
-                        var answersMap: [String: String] = [:]
-                        answersMap[q.question] = option.label
-                        if !q.header.isEmpty {
-                            answersMap[q.header] = option.label
-                        }
-                        agentManager.answerQuestion(session: session, answers: answersMap)
-                        NotificationCenter.default.post(name: .sharingDidFinish, object: nil)
                     }) {
-                        HStack {
+                        HStack(spacing: 6) {
+                            if q.multiSelect {
+                                Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(isSelected ? .purple : .gray)
+                            }
+
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(option.label)
                                     .font(.system(size: 11, weight: .medium))
@@ -588,26 +687,46 @@ public struct AgentQuestionCardView: View {
                                         .lineLimit(1)
                                 }
                             }
+
                             Spacer()
-                            if answeredOption == option.label {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundColor(.green)
-                            } else {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 9))
-                                    .foregroundColor(.gray.opacity(0.5))
+
+                            if !q.multiSelect {
+                                if isSelected {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundColor(.green)
+                                } else {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 9))
+                                        .foregroundColor(.gray.opacity(0.5))
+                                }
                             }
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(
                             RoundedRectangle(cornerRadius: 6)
-                                .fill(answeredOption == option.label ? Color.purple.opacity(0.3) : Color.white.opacity(0.06))
+                                .fill(isSelected ? Color.purple.opacity(0.3) : Color.white.opacity(0.06))
                         )
                     }
                     .buttonStyle(PlainButtonStyle())
                 }
             }
+        }
+    }
+
+    private func toggleMultiSelection(_ label: String, for q: AgentQuestion) {
+        var selected = multiSelection[q.id] ?? []
+        if selected.contains(label) {
+            selected.remove(label)
+        } else {
+            selected.insert(label)
+        }
+        multiSelection[q.id] = selected
+
+        if selected.isEmpty {
+            answers[q.id] = nil
+        } else {
+            answers[q.id] = selected.sorted().joined(separator: ", ")
         }
     }
 }

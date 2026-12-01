@@ -19,25 +19,56 @@ enum PanDirection {
 }
 
 extension View {
+    /// Single-direction pan gesture (kept for call sites that only need one axis).
     func panGesture(direction: PanDirection, threshold: CGFloat = 4, action: @escaping (CGFloat, NSEvent.Phase) -> Void) -> some View {
+        panGesture(directions: [direction], threshold: threshold) { _, translation, phase in
+            action(translation, phase)
+        }
+    }
+
+    /// Multi-direction pan gesture. All directions share ONE scroll monitor, so stacking
+    /// gestures no longer installs a separate NSEvent monitor per modifier.
+    func panGesture(
+        directions: Set<PanDirection>,
+        threshold: CGFloat = 4,
+        action: @escaping (PanDirection, CGFloat, NSEvent.Phase) -> Void
+    ) -> some View {
         self
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
+                        guard let direction = PanDirection.resolved(directions: directions, deltaX: value.translation.width, deltaY: value.translation.height) else {
+                            return
+                        }
                         let s = direction.signed(from: value.translation)
                         guard s > 0, s.magnitude >= threshold else { return }
-                        action(s.magnitude, .changed)
+                        action(direction, s.magnitude, .changed)
                     }
-                    .onEnded { _ in action(0, .ended) }
+                    .onEnded { _ in action(directions.first ?? .down, 0, .ended) }
             )
-            .background(ScrollMonitor(direction: direction, threshold: threshold, action: action))
+            .background(ScrollMonitor(directions: directions, threshold: threshold, action: action))
+    }
+}
+
+extension PanDirection {
+    /// Picks the configured direction that matches the dominant axis and sign of a delta.
+    static func resolved(directions: Set<PanDirection>, deltaX: CGFloat, deltaY: CGFloat) -> PanDirection? {
+        let absX = abs(deltaX)
+        let absY = abs(deltaY)
+
+        if absX > absY {
+            let horizontal: PanDirection = deltaX > 0 ? .right : .left
+            return directions.contains(horizontal) ? horizontal : nil
+        }
+        let vertical: PanDirection = deltaY > 0 ? .down : .up
+        return directions.contains(vertical) ? vertical : nil
     }
 }
 
 private struct ScrollMonitor: NSViewRepresentable {
-    let direction: PanDirection
+    let directions: Set<PanDirection>
     let threshold: CGFloat
-    let action: (CGFloat, NSEvent.Phase) -> Void
+    let action: (PanDirection, CGFloat, NSEvent.Phase) -> Void
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
@@ -47,22 +78,23 @@ private struct ScrollMonitor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) { coordinator.removeMonitor() }
 
-    func makeCoordinator() -> Coordinator { 
-        Coordinator(direction: direction, threshold: threshold, action: action) 
+    func makeCoordinator() -> Coordinator {
+        Coordinator(directions: directions, threshold: threshold, action: action)
     }
 
     @MainActor final class Coordinator: NSObject {
-        private let direction: PanDirection
+        private let directions: Set<PanDirection>
         private let threshold: CGFloat
-        private let action: (CGFloat, NSEvent.Phase) -> Void
+        private let action: (PanDirection, CGFloat, NSEvent.Phase) -> Void
         private var monitor: Any?
         private var accumulated: CGFloat = 0
         private var active = false
+        private var activeDirection: PanDirection?
             private var endTask: Task<Void, Never>?
         private let noiseThreshold: CGFloat = 0.2
 
-        init(direction: PanDirection, threshold: CGFloat, action: @escaping (CGFloat, NSEvent.Phase) -> Void) {
-            self.direction = direction
+        init(directions: Set<PanDirection>, threshold: CGFloat, action: @escaping (PanDirection, CGFloat, NSEvent.Phase) -> Void) {
+            self.directions = directions
             self.threshold = threshold
             self.action = action
         }
@@ -75,11 +107,12 @@ private struct ScrollMonitor: NSViewRepresentable {
                 try? await Task.sleep(for: .milliseconds(300))
                 guard !Task.isCancelled else { return }
                 if active {
-                    action(accumulated.magnitude, .ended)
+                    action(activeDirection ?? (directions.first ?? .down), accumulated.magnitude, .ended)
                 } else {
-                    action(0, .ended)
+                    action(directions.first ?? .down, 0, .ended)
                 }
                 active = false
+                activeDirection = nil
                 accumulated = 0
             }
         }
@@ -107,11 +140,12 @@ private struct ScrollMonitor: NSViewRepresentable {
         private func handleScroll(_ event: NSEvent) {
             if event.phase == .ended || event.momentumPhase == .ended {
                 if active {
-                    action(accumulated.magnitude, .ended)
+                    action(activeDirection ?? (directions.first ?? .down), accumulated.magnitude, .ended)
                 } else {
-                    action(0, .ended)
+                    action(directions.first ?? .down, 0, .ended)
                 }
                 active = false
+                activeDirection = nil
                 accumulated = 0
                 return
             }
@@ -121,8 +155,15 @@ private struct ScrollMonitor: NSViewRepresentable {
             let absDY = abs(event.scrollingDeltaY)
             // Require the movement along the gesture axis to be at least 1.5x the orthogonal axis.
             let axisDominanceFactor: CGFloat = 1.5
-            let isAxisDominant: Bool = direction.isHorizontal ? (absDX >= axisDominanceFactor * absDY) : (absDY >= axisDominanceFactor * absDX)
+            let isAxisDominant: Bool = absDX > absDY
+                ? (absDX >= axisDominanceFactor * absDY)
+                : (absDY >= axisDominanceFactor * absDX)
             guard isAxisDominant else { return }
+
+            guard let direction = PanDirection.resolved(
+                directions: directions,
+                deltaX: event.scrollingDeltaX,
+                deltaY: event.scrollingDeltaY) else { return }
 
             // Scale non-precise (mouse wheel) scrolling deltas so they feel similar to
             // trackpad gestures.
@@ -134,9 +175,10 @@ private struct ScrollMonitor: NSViewRepresentable {
 
             if !active && accumulated >= threshold {
                 active = true
-                action(accumulated.magnitude, .began)
+                activeDirection = direction
+                action(direction, accumulated.magnitude, .began)
             } else if active {
-                action(accumulated.magnitude, .changed)
+                action(activeDirection ?? direction, accumulated.magnitude, .changed)
             }
             // Schedule a timeout to end the gesture if no further scroll events arrive.
             scheduleEndTimeout()

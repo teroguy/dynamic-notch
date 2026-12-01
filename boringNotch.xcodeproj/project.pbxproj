@@ -17,6 +17,8 @@
 		MSBF000000000000000A1003 /* MouseSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = MSFR000000000000000A1003 /* MouseSettingsView.swift */; };
 		BNMB00D2111567CF794C92AB /* AudioOutputDeviceManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNMR008EC1CD03771A4571BE /* AudioOutputDeviceManager.swift */; };
 		BNMB01054B037C041F42FEA8 /* AppVolumeMixerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNMR010E4CF51F5AE44FB0A3 /* AppVolumeMixerManager.swift */; };
+		A1B2C3D4E5F60718293A4B5D /* ProcessVolumeTapEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5C /* ProcessVolumeTapEngine.swift */; };
+		A1B2C3D4E5F60718293A4B5F /* CoreAudioHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5E /* CoreAudioHelpers.swift */; };
 		BNBF007284A1E0BECF4A69B0 /* AgentModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNFR000B70586AA1C1419899 /* AgentModels.swift */; };
 		BNBF01B385CDE6C827451C93 /* AgentServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNFR019C1959A6637B4E298F /* AgentServer.swift */; };
 		BNBF02EAA36AAD799F42938E /* AgentManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNFR025F30EC095C054D1CA9 /* AgentManager.swift */; };
@@ -208,6 +210,8 @@
 		MSFR000000000000000A1003 /* MouseSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MouseSettingsView.swift; sourceTree = "<group>"; };
 		BNMR008EC1CD03771A4571BE /* AudioOutputDeviceManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioOutputDeviceManager.swift; sourceTree = "<group>"; };
 		BNMR010E4CF51F5AE44FB0A3 /* AppVolumeMixerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppVolumeMixerManager.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B5C /* ProcessVolumeTapEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreAudioTap/ProcessVolumeTapEngine.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60718293A4B5E /* CoreAudioHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreAudioHelpers.swift; sourceTree = "<group>"; };
 		BNFR000B70586AA1C1419899 /* AgentModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentModels.swift; sourceTree = "<group>"; };
 		BNFR019C1959A6637B4E298F /* AgentServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentServer.swift; sourceTree = "<group>"; };
 		BNFR025F30EC095C054D1CA9 /* AgentManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentManager.swift; sourceTree = "<group>"; };
@@ -582,6 +586,8 @@
 				YMFR000000000000000A1000 /* YandexMusicService.swift */,
 				BNMR008EC1CD03771A4571BE /* AudioOutputDeviceManager.swift */,
 				BNMR010E4CF51F5AE44FB0A3 /* AppVolumeMixerManager.swift */,
+				A1B2C3D4E5F60718293A4B5C /* ProcessVolumeTapEngine.swift */,
+				A1B2C3D4E5F60718293A4B5E /* CoreAudioHelpers.swift */,
 				11D58EA12E760AE100FA8377 /* ImageService.swift */,
 				F38DE6472D8243E2008B5C6D /* BatteryActivityManager.swift */,
 				112FB7342CCF16F70015238C /* NotchSpaceManager.swift */,
@@ -927,7 +933,6 @@
 				14D0321B2C68F3350096E6A1 /* XCRemoteSwiftPackageReference "Sparkle" */,
 				B18654372C6F4990000B926A /* XCRemoteSwiftPackageReference "KeyboardShortcuts" */,
 				9A987A0E2C73CA8D005CA465 /* XCRemoteSwiftPackageReference "swift-collections" */,
-				9A987A112C73CAA1005CA465 /* XCRemoteSwiftPackageReference "Pow" */,
 				B19016202CC15B3D00E3F12E /* XCRemoteSwiftPackageReference "Defaults" */,
 				B1628B902CC260C0003D8DF3 /* XCRemoteSwiftPackageReference "swiftui-introspect" */,
 				1194E8832EA57D23009C82D6 /* XCRemoteSwiftPackageReference "SkyLightWindow" */,
@@ -986,6 +991,8 @@
 				YMBF000000000000000A1000 /* YandexMusicService.swift in Sources */,
 				BNMB00D2111567CF794C92AB /* AudioOutputDeviceManager.swift in Sources */,
 				BNMB01054B037C041F42FEA8 /* AppVolumeMixerManager.swift in Sources */,
+				A1B2C3D4E5F60718293A4B5D /* ProcessVolumeTapEngine.swift in Sources */,
+				A1B2C3D4E5F60718293A4B5F /* CoreAudioHelpers.swift in Sources */,
 				BNBF007284A1E0BECF4A69B0 /* AgentModels.swift in Sources */,
 				BNBF01B385CDE6C827451C93 /* AgentServer.swift in Sources */,
 				BNBF02EAA36AAD799F42938E /* AgentManager.swift in Sources */,
@@ -1158,10 +1165,12 @@
 				CODE_SIGN_ENTITLEMENTS = BoringNotchXPCHelper/BoringNotchXPCHelper.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 271;
 				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = BoringNotchXPCHelper/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = BoringNotchXPCHelper;
@@ -1347,6 +1356,7 @@
 				PRODUCT_NAME = "Boring Notch";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "boringNotch/BoringNotch-Bridging-Header.h";
 				SWIFT_STRICT_CONCURRENCY = targeted;
 				SWIFT_VERSION = 5.0;
 				SYSTEM_FRAMEWORK_SEARCH_PATHS = (
@@ -1364,9 +1374,10 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION = YES;
-				CODE_SIGN_ENTITLEMENTS = boringNotch/boringNotch.entitlements;
+				CODE_SIGN_ENTITLEMENTS = boringNotch/boringNotchRelease.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 271;
@@ -1401,6 +1412,7 @@
 				PRODUCT_NAME = "Boring Notch";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "boringNotch/BoringNotch-Bridging-Header.h";
 				SWIFT_STRICT_CONCURRENCY = targeted;
 				SWIFT_VERSION = 5.0;
 				SYSTEM_FRAMEWORK_SEARCH_PATHS = (
@@ -1499,14 +1511,7 @@
 				minimumVersion = 1.1.2;
 			};
 		};
-		9A987A112C73CAA1005CA465 /* XCRemoteSwiftPackageReference "Pow" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/EmergeTools/Pow";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 1.0.4;
-			};
-		};
+
 		B1628B902CC260C0003D8DF3 /* XCRemoteSwiftPackageReference "swiftui-introspect" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/siteline/swiftui-introspect";

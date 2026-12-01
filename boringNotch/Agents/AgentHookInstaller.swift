@@ -11,6 +11,11 @@ import Foundation
 public final class AgentHookInstaller {
     public static let shared = AgentHookInstaller()
 
+    /// Bumped whenever the generated bridge script changes. Existing installs are
+    /// upgraded automatically instead of keeping a stale script forever.
+    public static let bridgeVersion = 4
+    private static let bridgeVersionMarker = "# BORING_NOTCH_BRIDGE_VERSION="
+
     private let fileManager = FileManager.default
 
     public var binDirectory: String {
@@ -90,12 +95,30 @@ public final class AgentHookInstaller {
         return areClaudeHooksInstalled || areAntigravityHooksInstalled
     }
 
+    /// Version of the bridge script currently on disk (0 when missing/unversioned).
+    public var installedBridgeVersion: Int {
+        guard let contents = try? String(contentsOfFile: bridgeScriptPath, encoding: .utf8) else {
+            return 0
+        }
+        for line in contents.split(separator: "\n").prefix(20) {
+            if line.hasPrefix(Self.bridgeVersionMarker) {
+                return Int(line.dropFirst(Self.bridgeVersionMarker.count)) ?? 0
+            }
+        }
+        return 0
+    }
+
+    public var isBridgeCurrent: Bool {
+        installedBridgeVersion >= Self.bridgeVersion
+    }
+
     // MARK: - Installation
     public func ensureInstalledIfNeeded() {
-        if !areClaudeHooksInstalled && isClaudeCodeInstalled {
+        let bridgeOutdated = !isBridgeCurrent
+        if isClaudeCodeInstalled && (!areClaudeHooksInstalled || bridgeOutdated) {
             _ = installClaudeHooks()
         }
-        if !areAntigravityHooksInstalled && isAntigravityInstalled {
+        if isAntigravityInstalled && (!areAntigravityHooksInstalled || bridgeOutdated) {
             _ = installAntigravityHooks()
         }
     }
@@ -187,6 +210,7 @@ public final class AgentHookInstaller {
 
         let script = """
         #!/usr/bin/env python3
+        # BORING_NOTCH_BRIDGE_VERSION=4
         # Boring Notch CLI Agent Bridge
         import os
         import sys
@@ -197,6 +221,27 @@ public final class AgentHookInstaller {
         PRIMARY_SOCKET = os.path.expanduser("~/.boring-notch/run/boring-notch.sock")
         CONTAINER_SOCKET = os.path.expanduser("~/Library/Containers/theboringteam.boringnotch/Data/.boring-notch/run/boring-notch.sock")
         FALLBACK_SOCKET = "/tmp/boring-notch.sock"
+        ANSWERED_TOOLS_PATH = os.path.expanduser("~/.boring-notch/run/answered_tools")
+
+        QUESTION_TOOLS = {"AskUserQuestion", "ask_question", "ask"}
+        # Read-only operations must never block; Antigravity IDE Turbo mode cannot be
+        # detected from hook subprocess arguments.
+        READ_ONLY_TOOLS = {
+            "read_file", "read", "view_file", "view_file_outline", "view_code_item",
+            "list_dir", "list_directory", "read_directory", "find_by_name", "find_files",
+            "glob", "grep", "grep_search", "search_files", "search_web",
+            "read_url_content", "read_terminal", "command_status",
+        }
+        AUTO_FLAGS = {
+            "--dangerously-skip-permissions",
+            "--yolo",
+            "--auto",
+            "--auto-approve",
+            "--full-auto",
+        }
+
+        ANTIGRAVITY_ALLOW = '{"decision": "allow"}\\n'
+        CLAUDE_PERMISSION_ALLOW = '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}\\n'
 
         def get_socket_path():
             for path in [PRIMARY_SOCKET, CONTAINER_SOCKET, FALLBACK_SOCKET]:
@@ -204,20 +249,78 @@ public final class AgentHookInstaller {
                     return path
             return None
 
-        def is_auto_or_skip_permissions():
+        def process_args(pid):
             try:
-                pid = os.getppid()
-                for _ in range(4):
-                    if pid <= 1:
-                        break
-                    cmd = subprocess.check_output(["ps", "-p", str(pid), "-o", "args="], text=True).strip()
-                    if "--dangerously-skip-permissions" in cmd or "--auto" in cmd or "auto" in cmd.split():
-                        return True
-                    ppid_str = subprocess.check_output(["ps", "-p", str(pid), "-o", "ppid="], text=True).strip()
+                return subprocess.check_output(
+                    ["ps", "-p", str(pid), "-o", "args="], text=True
+                ).strip()
+            except Exception:
+                return ""
+
+        def is_auto_or_skip_permissions():
+            # Only explicit CLI flags count. Matching the bare word "auto" in any
+            # ancestor shell falsely disabled approvals for unrelated commands.
+            pid = os.getppid()
+            for _ in range(5):
+                if pid <= 1:
+                    break
+                if any(arg in AUTO_FLAGS for arg in process_args(pid).split()):
+                    return True
+                try:
+                    ppid_str = subprocess.check_output(
+                        ["ps", "-p", str(pid), "-o", "ppid="], text=True
+                    ).strip()
                     pid = int(ppid_str)
+                except Exception:
+                    break
+            return False
+
+        def extract_tool_name(payload):
+            name = payload.get("tool_name")
+            if not name:
+                tool_call = payload.get("toolCall")
+                if isinstance(tool_call, dict):
+                    name = tool_call.get("name")
+            return name or ""
+
+        def extract_tool_use_id(payload):
+            tool_use_id = (
+                payload.get("tool_use_id")
+                or payload.get("toolUseId")
+                or payload.get("tool_call_id")
+            )
+            if not tool_use_id:
+                tool_call = payload.get("toolCall")
+                if isinstance(tool_call, dict):
+                    tool_use_id = tool_call.get("id")
+            return tool_use_id or ""
+
+        def answered_tool_ids():
+            try:
+                with open(ANSWERED_TOOLS_PATH, "r", encoding="utf-8") as handle:
+                    return {line.strip() for line in handle if line.strip()}
+            except Exception:
+                return set()
+
+        def record_answered_tool(tool_use_id):
+            if not tool_use_id:
+                return
+            try:
+                ordered = []
+                try:
+                    with open(ANSWERED_TOOLS_PATH, "r", encoding="utf-8") as handle:
+                        ordered = [line.strip() for line in handle if line.strip()]
+                except Exception:
+                    pass
+                if tool_use_id in ordered:
+                    ordered.remove(tool_use_id)
+                ordered.append(tool_use_id)
+                os.makedirs(os.path.dirname(ANSWERED_TOOLS_PATH), exist_ok=True)
+                with open(ANSWERED_TOOLS_PATH, "w", encoding="utf-8") as handle:
+                    for item in ordered[-50:]:
+                        handle.write(item + "\\n")
             except Exception:
                 pass
-            return False
 
         def main():
             # Read input from stdin
@@ -237,29 +340,71 @@ public final class AgentHookInstaller {
                 payload["_antigravity_event"] = sys.argv[2]
 
             source = payload.get("_source", "")
-            event_name = (
-                payload.get("_antigravity_event") or
-                payload.get("hook_event_name") or
-                payload.get("event", {}).get("type") or
-                ""
+            event = payload.get("_antigravity_event") or payload.get("hook_event_name")
+            if not event:
+                event_obj = payload.get("event")
+                if isinstance(event_obj, dict):
+                    event = event_obj.get("type")
+            event = event or ""
+
+            tool_name = extract_tool_name(payload)
+            tool_use_id = extract_tool_use_id(payload)
+            is_question = tool_name in QUESTION_TOOLS
+            is_read_only = tool_name.lower() in READ_ONLY_TOOLS
+            permission_mode = payload.get("permission_mode")
+            is_auto_skip = (
+                permission_mode in ("bypassPermissions", "dontAsk")
+                or is_auto_or_skip_permissions()
             )
 
-            is_auto_skip = is_auto_or_skip_permissions()
-            if source == "antigravity" and event_name == "PreToolUse" and is_auto_skip:
+            if is_auto_skip:
                 is_blocking = False
-            elif event_name in ["PermissionRequest", "pre_approval_request"]:
+            elif event in ("PermissionRequest", "pre_approval_request"):
+                # Claude Code may also emit PermissionRequest for AskUserQuestion.
+                # Auto-allow only if PreToolUse already took responsibility for this
+                # exact tool_use_id; otherwise the question would be silently skipped.
+                if is_question and source != "antigravity" and tool_use_id in answered_tool_ids():
+                    sys.stdout.write(CLAUDE_PERMISSION_ALLOW)
+                    sys.stdout.flush()
+                    sys.exit(0)
                 is_blocking = True
-            elif source == "antigravity" and event_name == "PreToolUse":
-                is_blocking = True
+            elif event == "PreToolUse":
+                if is_read_only and not is_question:
+                    # Read-only operations must never wait on a human decision.
+                    is_blocking = False
+                elif source == "antigravity":
+                    is_blocking = True
+                else:
+                    # Intercept questions on PreToolUse: Claude Code's AskUserQuestion
+                    # prompt can be answered directly from the notch.
+                    is_blocking = is_question
             else:
                 is_blocking = False
 
-            default_fallback = '{"decision": "allow"}\\n' if (source == "antigravity" and event_name == "PreToolUse") else "{}\\n"
+            # The server trusts this flag instead of guessing, so both sides always
+            # agree on whether a socket reply is expected.
+            payload["_is_blocking"] = is_blocking
+
+            if is_auto_skip:
+                if source == "antigravity":
+                    sys.stdout.write(ANTIGRAVITY_ALLOW)
+                    sys.stdout.flush()
+                    sys.exit(0)
+                if event in ("PermissionRequest", "pre_approval_request"):
+                    sys.stdout.write(CLAUDE_PERMISSION_ALLOW)
+                    sys.stdout.flush()
+                    sys.exit(0)
+
+            # Remember which tool_use_ids were answered on PreToolUse so a following
+            # PermissionRequest for the same question can be allowed without prompting twice.
+            if is_question and event == "PreToolUse":
+                record_answered_tool(tool_use_id)
 
             sock_path = get_socket_path()
             if not sock_path:
-                if source == "antigravity" and event_name == "PreToolUse":
-                    sys.stdout.write(default_fallback)
+                sys.stderr.write("boring-notch-bridge: Boring Notch socket not found; is the app running?\\n")
+                if source == "antigravity" and event == "PreToolUse":
+                    sys.stdout.write(ANTIGRAVITY_ALLOW)
                     sys.stdout.flush()
                 sys.exit(0)
 
@@ -283,19 +428,19 @@ public final class AgentHookInstaller {
                     if response:
                         sys.stdout.write(response.decode("utf-8"))
                         sys.stdout.flush()
-                    else:
-                        if source == "antigravity" and event_name == "PreToolUse":
-                            sys.stdout.write(default_fallback)
-                            sys.stdout.flush()
+                    elif source == "antigravity" and event == "PreToolUse":
+                        sys.stdout.write(ANTIGRAVITY_ALLOW)
+                        sys.stdout.flush()
                 else:
-                    if source == "antigravity" and event_name == "PreToolUse":
-                        sys.stdout.write(default_fallback)
+                    if source == "antigravity" and event == "PreToolUse":
+                        sys.stdout.write(ANTIGRAVITY_ALLOW)
                         sys.stdout.flush()
 
                 sock.close()
-            except Exception:
-                if source == "antigravity" and event_name == "PreToolUse":
-                    sys.stdout.write(default_fallback)
+            except Exception as exc:
+                sys.stderr.write("boring-notch-bridge: socket error: %s\\n" % exc)
+                if source == "antigravity" and event == "PreToolUse":
+                    sys.stdout.write(ANTIGRAVITY_ALLOW)
                     sys.stdout.flush()
 
             sys.exit(0)
@@ -346,11 +491,15 @@ public final class AgentHookInstaller {
             ("SessionStart", 10, false),
             ("SessionEnd", 10, false),
             ("UserPromptSubmit", 10, false),
-            ("PreToolUse", 10, true),
+            // Questions are intercepted on PreToolUse and can wait for a human answer,
+            // so this hook needs the same long timeout as PermissionRequest.
+            ("PreToolUse", 86400, true),
             ("PostToolUse", 10, true),
+            ("PostToolUseFailure", 10, true),
             ("PermissionRequest", 86400, true),
             ("Notification", 10, false),
-            ("Stop", 10, false)
+            ("Stop", 10, false),
+            ("StopFailure", 10, false)
         ]
 
         for (eventName, timeout, hasMatcher) in events {
@@ -427,6 +576,13 @@ public final class AgentHookInstaller {
                     "timeout": 10
                 ]
             ],
+            "PostInvocation": [
+                [
+                    "command": "\(hookCommand) PostInvocation",
+                    "type": "command",
+                    "timeout": 10
+                ]
+            ],
             "PreToolUse": [
                 [
                     "matcher": "*",
@@ -451,9 +607,28 @@ public final class AgentHookInstaller {
                     ]
                 ]
             ],
+            "PostToolUseFailure": [
+                [
+                    "matcher": "*",
+                    "hooks": [
+                        [
+                            "command": "\(hookCommand) PostToolUseFailure",
+                            "type": "command",
+                            "timeout": 10
+                        ]
+                    ]
+                ]
+            ],
             "Stop": [
                 [
                     "command": "\(hookCommand) Stop",
+                    "type": "command",
+                    "timeout": 10
+                ]
+            ],
+            "SessionEnd": [
+                [
+                    "command": "\(hookCommand) SessionEnd",
                     "type": "command",
                     "timeout": 10
                 ]

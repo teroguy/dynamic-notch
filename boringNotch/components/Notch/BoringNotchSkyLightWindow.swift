@@ -11,14 +11,23 @@ import Defaults
 import Combine
 
 extension SkyLightOperator {
-    func undelegateWindow(_ window: NSWindow) {
+    /// Resolved once and reused: `dlopen` on every undelegate leaked a reference to the
+    /// framework image each time the lock screen dismissed.
+    private static let skyLightHandle: UnsafeMutableRawPointer? = {
+        dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight", RTLD_NOW)
+    }()
+
+    private static let removeWindowsFromSpaces: (@convention(c) (Int32, CFArray, CFArray) -> Int32)? = {
         typealias F_SLSRemoveWindowsFromSpaces = @convention(c) (Int32, CFArray, CFArray) -> Int32
-        
-        let handler = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight", RTLD_NOW)
-        guard let SLSRemoveWindowsFromSpaces = unsafeBitCast(
-            dlsym(handler, "SLSRemoveWindowsFromSpaces"),
-            to: F_SLSRemoveWindowsFromSpaces?.self
-        ) else {
+        guard let handle = SkyLightOperator.skyLightHandle,
+              let symbol = dlsym(handle, "SLSRemoveWindowsFromSpaces") else {
+            return nil
+        }
+        return unsafeBitCast(symbol, to: F_SLSRemoveWindowsFromSpaces.self)
+    }()
+
+    func undelegateWindow(_ window: NSWindow) {
+        guard let SLSRemoveWindowsFromSpaces = SkyLightOperator.removeWindowsFromSpaces else {
             return
         }
         

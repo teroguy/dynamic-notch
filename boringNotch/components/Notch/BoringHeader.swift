@@ -41,7 +41,7 @@ struct BoringHeader: View {
             // Center Notch Cutout Mask
             if vm.notchState == .open {
                 Rectangle()
-                    .fill(NSScreen.screen(withUUID: coordinator.selectedScreenUUID)?.safeAreaInsets.top ?? 0 > 0 ? .black : .clear)
+                    .fill((((vm.screenUUID.flatMap { NSScreen.screen(withUUID: $0) }?.safeAreaInsets.top) ?? 0) > 0) ? .black : .clear)
                     .frame(
                         width: max(0, vm.closedNotchSize.width),
                         height: max(0, vm.effectiveClosedNotchHeight)
@@ -127,7 +127,7 @@ struct BoringHeader: View {
 
     func isHUDType(_ type: SneakContentType) -> Bool {
         switch type {
-        case .volume, .brightness, .backlight, .mic:
+        case .volume, .brightness, .backlight:
             return true
         default:
             return false

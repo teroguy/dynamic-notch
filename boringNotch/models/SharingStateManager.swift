@@ -29,12 +29,46 @@ final class SharingStateManager: ObservableObject {
 		}
 	}
 
-	@Published var preventNotchClose: Bool = false
+	/// Identifies who is keeping the notch open, so one feature releasing its lock can
+	/// never clear a lock another feature still owns.
+	enum NotchLockOwner: String, Hashable {
+		case agentQuestion
+		case fileShare
+	}
+
+	@Published private(set) var preventNotchClose: Bool = false
 
 	private var activeDelegates: [UUID: SharingLifecycleDelegate] = [:]
+	private var lockOwners: Set<NotchLockOwner> = []
+
+	/// True when `owner` currently keeps the notch open.
+	func isLocked(by owner: NotchLockOwner) -> Bool {
+		lockOwners.contains(owner)
+	}
 
 	private init() {}
 	
+	/// Keeps the notch open on behalf of `owner` (idempotent).
+	func acquireNotchLock(owner: NotchLockOwner) {
+		guard lockOwners.insert(owner).inserted else { return }
+		activeSessions += 1
+	}
+
+	/// Releases the lock of `owner` only; locks held by other features stay intact.
+	func releaseNotchLock(owner: NotchLockOwner) {
+		guard lockOwners.remove(owner) != nil else { return }
+		if activeSessions > 0 { activeSessions -= 1 }
+	}
+
+	/// Releases every owner's hold at once (e.g. when the app resigns active).
+	/// Callers that must survive focus changes (a live share picker) can check
+	/// `isLocked(by:)` first.
+	func releaseAllLocks() {
+		guard !lockOwners.isEmpty || activeSessions > 0 else { return }
+		lockOwners.removeAll()
+		activeSessions = 0
+	}
+
 	func requestCloseIfReady() {
 		if !preventNotchClose {
 			NotificationCenter.default.post(name: .sharingDidFinish, object: nil)

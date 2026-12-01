@@ -129,24 +129,61 @@ public struct AgentQuestionOption: Identifiable, Codable, Hashable {
 }
 
 public struct AgentQuestion: Identifiable, Codable {
-    public var id: String { header.isEmpty ? question : header }
+    /// Stable per-request identity. Headers/questions can repeat, so deriving the id
+    /// from their text used to collide in `ForEach` and answer maps.
+    public let id: String
     public let header: String
     public let question: String
     public let options: [AgentQuestionOption]
     public let multiSelect: Bool
 
-    public init(header: String, question: String, options: [AgentQuestionOption], multiSelect: Bool = false) {
+    public init(
+        id: String = UUID().uuidString,
+        header: String,
+        question: String,
+        options: [AgentQuestionOption],
+        multiSelect: Bool = false
+    ) {
+        self.id = id
         self.header = header
         self.question = question
         self.options = options
         self.multiSelect = multiSelect
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, header, question, options, multiSelect
+    }
+
+    /// Decodes payloads from older builds that never stored an `id`.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        header = try container.decode(String.self, forKey: .header)
+        question = try container.decode(String.self, forKey: .question)
+        options = try container.decode([AgentQuestionOption].self, forKey: .options)
+        multiSelect = try container.decodeIfPresent(Bool.self, forKey: .multiSelect) ?? false
+    }
 }
 
 // MARK: - Permission Request Model
 public struct AgentPermissionRequest: Identifiable, Codable {
+    /// Tool names used by the supported CLIs for interactive questions.
+    public static let questionToolNames: Set<String> = ["AskUserQuestion", "ask_question", "ask"]
+
+    /// Read-only tool names (lowercased). These must never block execution with an
+    /// approval prompt: Antigravity IDE Turbo mode already allows them and the bridge
+    /// cannot observe that mode. Mirrored in the generated `boring-notch-bridge`.
+    public static let readOnlyToolNames: Set<String> = [
+        "read_file", "read", "view_file", "view_file_outline", "view_code_item",
+        "list_dir", "list_directory", "read_directory", "find_by_name", "find_files",
+        "glob", "grep", "grep_search", "search_files", "search_web",
+        "read_url_content", "read_terminal", "command_status"
+    ]
+
     public let id: String
     public let toolName: String
+    public var isQuestion: Bool { Self.questionToolNames.contains(toolName) }
     public let command: String?
     public let filePath: String?
     public let description: String?
@@ -245,6 +282,9 @@ public class AgentSession: Identifiable, ObservableObject, Equatable {
 
     // Active socket connection for waiting PermissionRequest
     public var pendingConnection: AgentPendingConnection?
+    /// Which hook produced the pending request (`PermissionRequest` or `PreToolUse`),
+    /// so the reply uses the matching Claude Code output schema.
+    public var pendingHookEventName: String?
     public var rawToolInput: [String: Any]?
 
     public init(

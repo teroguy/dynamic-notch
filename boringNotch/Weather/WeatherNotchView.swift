@@ -383,6 +383,14 @@ public struct WeatherNotchView: View {
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                 .foregroundColor(.white)
 
+            if let error = weatherService.lastError {
+                Text(error)
+                    .font(.system(size: 9.5, design: .rounded))
+                    .foregroundColor(.gray)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 12)
+            }
+
             Button("Повторить") {
                 Task {
                     await weatherService.fetchWeather()

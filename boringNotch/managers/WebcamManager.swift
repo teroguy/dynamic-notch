@@ -5,6 +5,8 @@
 //  Created by Harsh Vardhan  Goswami  on 19/08/24.
 //
 import AVFoundation
+import Combine
+import Defaults
 import SwiftUI
 
 class WebcamManager: NSObject, ObservableObject {
@@ -38,6 +40,7 @@ class WebcamManager: NSObject, ObservableObject {
     private let sessionQueue = DispatchQueue(label: "BoringNotch.WebcamManager.SessionQueue", qos: .userInitiated)
     
     private var isCleaningUp: Bool = false
+    private var mirrorSettingCancellable: AnyCancellable?
     
     // MARK: - Constants
     
@@ -64,7 +67,14 @@ class WebcamManager: NSObject, ObservableObject {
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(deviceWasDisconnected), name: .AVCaptureDeviceWasDisconnected, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(deviceWasConnected), name: .AVCaptureDeviceWasConnected, object: nil)
-        checkCameraAvailability()
+
+        // Creating an AVCaptureDevice.DiscoverySession at launch spins up CoreMediaIO
+        // extension hosts even when the mirror is disabled, so stay idle until needed.
+        authorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
+        mirrorSettingCancellable = Defaults.publisher(.showMirror).sink { [weak self] change in
+            guard change.newValue else { return }
+            self?.checkCameraAvailability()
+        }
     }
     
     deinit {
@@ -115,6 +125,12 @@ class WebcamManager: NSObject, ObservableObject {
     
     /// Checks if any camera devices are available and sets up capture session if needed
     func checkCameraAvailability() {
+        // The mirror is the only consumer of this discovery session; probing it while the
+        // feature is off only produces CoreMediaIO noise in the log.
+        guard Defaults[.showMirror] || isSessionRunning else {
+            cameraAvailable = false
+            return
+        }
         let availableDevices = AVCaptureDevice.DiscoverySession(
             deviceTypes: [.external, .builtInWideAngleCamera],
             mediaType: .video,

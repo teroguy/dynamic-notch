@@ -12,68 +12,84 @@ import SwiftUI
 // MARK: - Closed Notch Agent Live Activity (left & right wings of notch)
 public struct AgentLiveActivityView: View {
     @ObservedObject var agentManager = AgentManager.shared
-    @EnvironmentObject var vm: BoringViewModel
-
-    @State private var pulseAnimation = false
 
     public init() {}
 
     public var body: some View {
         if let session = agentManager.primaryActiveSession {
-            HStack(spacing: 0) {
-                // Left Wing: Agent Icon with pulsing indicator
-                HStack(spacing: 4) {
-                    Image(systemName: session.agentType.systemIcon)
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(session.agentType.brandColor)
+            // A child view observing the session directly is required: AgentManager
+            // publishes nothing for idle -> completed/error transitions (counts unchanged).
+            AgentLiveActivityWings(session: session)
+        }
+    }
+}
 
-                    Circle()
-                        .fill(session.status.statusColor)
-                        .frame(width: 5, height: 5)
-                        .scaleEffect(pulseAnimation ? 1.3 : 0.8)
-                        .opacity(pulseAnimation ? 1.0 : 0.6)
-                        .animation(
-                            Animation.easeInOut(duration: 0.8).repeatForever(autoreverses: true),
-                            value: pulseAnimation
-                        )
-                }
-                .frame(width: max(0, vm.effectiveClosedNotchHeight - 8), alignment: .center)
-                .onAppear {
-                    pulseAnimation = true
-                }
+/// Observes the concrete session so every status transition re-renders the wings.
+private struct AgentLiveActivityWings: View {
+    @ObservedObject var session: AgentSession
+    @State private var pulseAnimation = false
 
-                // Center: Notch hardware cutout filler
-                Rectangle()
-                    .fill(.black)
-                    .frame(width: vm.closedNotchSize.width - 20)
+    private var shouldPulse: Bool {
+        session.status == .running
+            || session.status == .waitingForApproval
+            || session.status == .waitingForAnswer
+    }
 
-                // Right Wing: Status icon / indicator
-                HStack(spacing: 3) {
-                    if session.status == .waitingForApproval {
-                        Image(systemName: "exclamationmark.shield.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(.orange)
-                    } else if session.status == .waitingForAnswer {
-                        Image(systemName: "questionmark.bubble.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(.purple)
-                    } else if session.status == .running {
-                        HStack(spacing: 2) {
-                            ForEach(0..<3) { _ in
-                                Circle()
-                                    .fill(Color.green)
-                                    .frame(width: 3, height: 3)
-                            }
-                        }
-                    } else {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 10))
-                            .foregroundColor(.gray)
-                    }
-                }
-                .frame(width: max(0, vm.effectiveClosedNotchHeight - 8), alignment: .center)
+    var body: some View {
+        ClosedNotchWingsView {
+            // Left Wing: agent icon with a status indicator.
+            HStack(spacing: 3) {
+                Image(systemName: session.agentType.systemIcon)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(session.agentType.brandColor)
+
+                Circle()
+                    .fill(session.status.statusColor)
+                    .frame(width: 4.5, height: 4.5)
+                    .scaleEffect(shouldPulse && pulseAnimation ? 1.3 : 1.0)
+                    .opacity(shouldPulse ? (pulseAnimation ? 1.0 : 0.6) : 1.0)
+                    .animation(
+                        shouldPulse
+                            ? Animation.easeInOut(duration: 0.8)
+                                .repeatForever(autoreverses: true)
+                            : .default,
+                        value: pulseAnimation
+                    )
             }
-            .frame(height: vm.effectiveClosedNotchHeight, alignment: .center)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+        } right: {
+            // Right Wing: distinct icon per status (idle/error/completed used to
+            // collapse into the same gray checkmark).
+            HStack(spacing: 2) {
+                switch session.status {
+                case .waitingForApproval:
+                    Image(systemName: "exclamationmark.shield.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(.orange)
+                case .waitingForAnswer:
+                    Image(systemName: "questionmark.bubble.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(.purple)
+                case .running:
+                    ForEach(0..<3) { _ in
+                        Circle()
+                            .fill(Color.green)
+                            .frame(width: 3, height: 3)
+                    }
+                case .idle, .completed, .error:
+                    Image(systemName: session.status.statusIcon)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(session.status.statusColor)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .onAppear {
+            pulseAnimation = shouldPulse
+        }
+        .onChange(of: session.status) { _, _ in
+            pulseAnimation = shouldPulse
         }
     }
 }
@@ -82,37 +98,58 @@ public struct AgentLiveActivityView: View {
 public struct AgentChinNotificationView: View {
     @ObservedObject var agentManager = AgentManager.shared
     @EnvironmentObject var vm: BoringViewModel
+    /// Cancels a pending hover auto-open so clicking the banner never has to race it.
+    private let onWillInteract: (() -> Void)?
 
-    public init() {}
+    public init(onWillInteract: (() -> Void)? = nil) {
+        self.onWillInteract = onWillInteract
+    }
+
+    private func openAgents() {
+        onWillInteract?()
+        vm.coordinator.setView(.agents, for: vm.screenUUID)
+        if vm.notchState == .closed {
+            withAnimation(.spring(response: 0.40, dampingFraction: 0.82, blendDuration: 0)) {
+                vm.open()
+            }
+        }
+    }
 
     public var body: some View {
         if let session = agentManager.latestPendingSession,
            let req = session.pendingPermission {
             HStack(spacing: 8) {
-                // Icon
-                Image(systemName: req.toolName == "AskUserQuestion" ? "questionmark.circle.fill" : "exclamationmark.shield.fill")
-                    .foregroundColor(req.toolName == "AskUserQuestion" ? .purple : .orange)
-                    .font(.system(size: 13, weight: .bold))
+                // Icon + text: clicking this area opens the agents tab. Keep it as a
+                // separate hit target so it never competes with the Allow/Deny buttons.
+                HStack(spacing: 8) {
+                    Image(systemName: req.isQuestion ? "questionmark.circle.fill" : "exclamationmark.shield.fill")
+                        .foregroundColor(req.isQuestion ? .purple : .orange)
+                        .font(.system(size: 13, weight: .bold))
 
-                // Text
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("\(session.agentType.displayName) — \(session.projectName)")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(.white)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("\(session.agentType.displayName) — \(session.projectName)")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white)
 
-                    Text(req.toolName == "AskUserQuestion"
-                         ? (req.questions?.first?.question ?? "Has an interactive question")
-                         : (req.command ?? req.description ?? "Needs permission for \(req.toolName)"))
-                        .font(.system(size: 9))
-                        .foregroundColor(.gray)
-                        .lineLimit(1)
+                        Text(req.isQuestion
+                             ? (req.questions?.first?.question ?? "Has an interactive question")
+                             : (req.command ?? req.description ?? "Needs permission for \(req.toolName)"))
+                            .font(.system(size: 9))
+                            .foregroundColor(.gray)
+                            .lineLimit(1)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    openAgents()
                 }
 
                 Spacer()
 
                 // Quick Allow / Deny buttons if tool approval
-                if req.toolName != "AskUserQuestion" {
+                if !req.isQuestion {
                     Button(action: {
+                        onWillInteract?()
                         agentManager.approve(session: session)
                     }) {
                         Text("Allow")
@@ -125,6 +162,7 @@ public struct AgentChinNotificationView: View {
                     .buttonStyle(PlainButtonStyle())
 
                     Button(action: {
+                        onWillInteract?()
                         agentManager.deny(session: session)
                     }) {
                         Text("Deny")
@@ -136,15 +174,19 @@ public struct AgentChinNotificationView: View {
                     }
                     .buttonStyle(PlainButtonStyle())
                 } else {
-                    Text("Click to answer")
-                        .font(.system(size: 9, weight: .medium))
-                        .foregroundColor(.purple)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.purple.opacity(0.2)))
+                    Button(action: openAgents) {
+                        Text("Ответить →")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundColor(.purple)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.purple.opacity(0.2)))
+                    }
+                    .buttonStyle(PlainButtonStyle())
                 }
             }
             .padding(.horizontal, 12)
+            .frame(maxWidth: 420)
             .frame(height: 32)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.85)))
             .padding(.bottom, 6)

@@ -158,7 +158,17 @@ extension Color {
         
         // Calculate perceived brightness using the formula: (0.299*R + 0.587*G + 0.114*B)
         let perceivedBrightness = (0.2126 * red + 0.7152 * green + 0.0722 * blue)
-        
+
+        // Pure black has zero perceived brightness: scaling it would divide by zero and produce NaN components.
+        guard perceivedBrightness > 0.0001 else {
+            return Color(white: Double(factor), opacity: Double(alpha))
+        }
+
+        // Already at or above the requested minimum brightness: leave the color untouched.
+        guard perceivedBrightness < factor else {
+            return self
+        }
+
         let scale = factor / perceivedBrightness
         red = min(red * scale, 1.0)
         green = min(green * scale, 1.0)

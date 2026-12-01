@@ -19,7 +19,7 @@
 import AppKit
 import ApplicationServices
 import Combine
-import CoreGraphics
+@preconcurrency import CoreGraphics
 import Defaults
 import QuartzCore
 

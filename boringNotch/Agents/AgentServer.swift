@@ -16,7 +16,10 @@ public final class AgentServer {
     private var serverFd: Int32 = -1
     private var dispatchSource: DispatchSourceRead?
     private let serverQueue = DispatchQueue(label: "com.theboringteam.boringnotch.agentserver", qos: .userInitiated)
-    private var isRunning = false
+    /// Mutated only while executing on `serverQueue`; read through `isRunning`.
+    private var _isRunning = false
+    /// Exclusive advisory lock on the PID file, held for the lifetime of the server.
+    private var lockFileDescriptor: Int32 = -1
 
     public static var primarySocketPath: String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -27,11 +30,26 @@ public final class AgentServer {
         return "/tmp/boring-notch.sock"
     }
 
+    public static var pidFilePath: String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return "\(home)/.boring-notch/run/boring-notch.pid"
+    }
+
     private init() {}
 
+    /// Thread-safe view of the server state; the stored flag is only touched on `serverQueue`.
+    public var isRunning: Bool {
+        serverQueue.sync { _isRunning }
+    }
+
     public func start() {
-        guard !isRunning else { return }
-        isRunning = true
+        var shouldStart = false
+        serverQueue.sync {
+            guard !_isRunning else { return }
+            _isRunning = true
+            shouldStart = true
+        }
+        guard shouldStart else { return }
 
         serverQueue.async { [weak self] in
             self?.setupSocket()
@@ -39,8 +57,13 @@ public final class AgentServer {
     }
 
     public func stop() {
-        guard isRunning else { return }
-        isRunning = false
+        var shouldStop = false
+        serverQueue.sync {
+            guard _isRunning else { return }
+            _isRunning = false
+            shouldStop = true
+        }
+        guard shouldStop else { return }
 
         serverQueue.async { [weak self] in
             self?.teardownSocket()
@@ -55,7 +78,21 @@ public final class AgentServer {
         let runDir = (socketPath as NSString).deletingLastPathComponent
         try? FileManager.default.createDirectory(atPath: runDir, withIntermediateDirectories: true, attributes: nil)
 
-        // Clean up stale socket files
+        // Never clobber a socket that a live instance is serving: probe it first.
+        if hasLiveListener(at: socketPath) {
+            print("[AgentServer] Another instance is already listening on \(socketPath); not starting")
+            _isRunning = false
+            return
+        }
+
+        // Secondary guard: an exclusive lock on the PID file survives socket-file races.
+        guard acquireProcessLock() else {
+            print("[AgentServer] Another Boring Notch instance holds \(AgentServer.pidFilePath); not starting")
+            _isRunning = false
+            return
+        }
+
+        // No listener answered, so the files are stale leftovers of a crashed or SIGKILLed run.
         unlink(socketPath)
         unlink(fallbackPath)
 
@@ -128,8 +165,59 @@ public final class AgentServer {
         print("[AgentServer] Listening on \(bindPath)")
     }
 
+    /// True when something accepts connections at `path` (i.e. the socket is live, not stale).
+    private func hasLiveListener(at path: String) -> Bool {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
+        guard path.utf8.count < maxLen else { return false }
+        _ = withUnsafeMutablePointer(to: &addr.sun_path.0) { ptr in
+            path.withCString { cstr in
+                strncpy(ptr, cstr, maxLen - 1)
+            }
+        }
+
+        let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
+        let result = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                connect(fd, sa, addrLen)
+            }
+        }
+        return result == 0
+    }
+
+    /// Takes an exclusive, non-blocking flock on the PID file.
+    private func acquireProcessLock() -> Bool {
+        let path = AgentServer.pidFilePath
+        let fd = open(path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else {
+            // Cannot create the lock file: fall back to the socket probe rather than refusing to run.
+            return true
+        }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            return false
+        }
+        ftruncate(fd, 0)
+        let pidLine = "\(getpid())\n"
+        _ = pidLine.withCString { write(fd, $0, strlen($0)) }
+        lockFileDescriptor = fd
+        return true
+    }
+
+    private func releaseProcessLock() {
+        guard lockFileDescriptor >= 0 else { return }
+        flock(lockFileDescriptor, LOCK_UN)
+        close(lockFileDescriptor)
+        lockFileDescriptor = -1
+    }
+
     private func acceptConnections() {
-        while isRunning {
+        while _isRunning {
             var clientAddr = sockaddr_un()
             var clientAddrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
 
@@ -237,7 +325,30 @@ public final class AgentServer {
             ?? (json["lastUserInput"] as? String)
 
         let requireAntigravityApproval = Defaults[.antigravityRequireToolApproval]
-        let isPermissionRequest = (eventName == "PermissionRequest" || eventName == "pre_approval_request" || (source == "antigravity" && eventName == "PreToolUse" && requireAntigravityApproval))
+        // The bridge computes `_is_blocking` from the exact hook contract and keeps its
+        // socket open only when it expects a decision. Trust it when present so the
+        // server and bridge can never disagree about whether a reply is coming.
+        let bridgeIsBlocking = json["_is_blocking"] as? Bool
+        let isQuestionTool = AgentPermissionRequest.questionToolNames.contains(toolName ?? "")
+        let isReadOnlyTool = AgentPermissionRequest.readOnlyToolNames.contains(
+            (toolName ?? "").lowercased()
+        )
+        var isPermissionRequest = bridgeIsBlocking
+            ?? (eventName == "PermissionRequest" || eventName == "pre_approval_request"
+                || (source == "antigravity" && eventName == "PreToolUse" && requireAntigravityApproval))
+
+        // Read-only operations never need a notch approval, even when a stale bridge
+        // (or Antigravity's own PreToolUse matcher) claims the request is blocking.
+        if isReadOnlyTool && !isQuestionTool {
+            isPermissionRequest = false
+        }
+
+        // The approval toggle only gates ordinary tool actions. Interactive questions
+        // must always reach the notch, even when tool approvals are disabled.
+        if source == "antigravity" && eventName == "PreToolUse"
+            && !requireAntigravityApproval && !isQuestionTool {
+            isPermissionRequest = false
+        }
 
         if isPermissionRequest {
             // Keep connection open and forward to AgentManager
@@ -250,6 +361,7 @@ public final class AgentServer {
                     cwd: cwd,
                     toolName: toolName ?? "Tool",
                     toolInput: toolInput,
+                    hookEventName: eventName,
                     pendingConnection: pendingConn
                 )
             }
@@ -287,6 +399,7 @@ public final class AgentServer {
         }
         unlink(AgentServer.primarySocketPath)
         unlink(AgentServer.fallbackSocketPath)
+        releaseProcessLock()
     }
 
     deinit {

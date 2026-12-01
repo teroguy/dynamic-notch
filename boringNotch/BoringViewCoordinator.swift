@@ -15,7 +15,6 @@ enum SneakContentType {
     case volume
     case backlight
     case music
-    case mic
     case battery
     case download
     case agent
@@ -26,13 +25,6 @@ struct sneakPeek {
     var type: SneakContentType = .music
     var value: CGFloat = 0
     var icon: String = ""
-}
-
-struct SharedSneakPeek: Codable {
-    var show: Bool
-    var type: String
-    var value: String
-    var icon: String
 }
 
 enum BrowserType {
@@ -52,35 +44,43 @@ class BoringViewCoordinator: ObservableObject {
     static let shared = BoringViewCoordinator()
 
     @Published var currentView: NotchViews = .home
+    /// Tabs picked on each display. Multi-display windows each own their selection,
+    /// so switching tabs on one screen no longer changes the others.
+    @Published private var perScreenViews: [String: NotchViews] = [:]
     @Published var helloAnimationRunning: Bool = false
     private var sneakPeekDispatch: DispatchWorkItem?
     private var expandingViewDispatch: DispatchWorkItem?
     private var hudEnableTask: Task<Void, Never>?
 
+    /// Tab shown on the given screen (falls back to the shared selection).
+    func view(for screenUUID: String?) -> NotchViews {
+        guard let uuid = screenUUID, !uuid.isEmpty, let stored = perScreenViews[uuid] else {
+            return currentView
+        }
+        return stored
+    }
+
+    /// Updates only the tab of one screen. In single-display mode the shared state is kept
+    /// authoritative so existing observers keep firing.
+    func setView(_ view: NotchViews, for screenUUID: String?) {
+        guard let uuid = screenUUID, !uuid.isEmpty else {
+            currentView = view
+            return
+        }
+        perScreenViews[uuid] = view
+        if !Defaults[.showOnAllDisplays], currentView != view {
+            currentView = view
+        }
+    }
+
     @AppStorage("firstLaunch") var firstLaunch: Bool = true
     @AppStorage("showWhatsNew") var showWhatsNew: Bool = true
-    @AppStorage("musicLiveActivityEnabled") var musicLiveActivityEnabled: Bool = true
     @AppStorage("currentMicStatus") var currentMicStatus: Bool = true
 
-    @AppStorage("alwaysShowTabs") var alwaysShowTabs: Bool = true {
-        didSet {
-            if !alwaysShowTabs {
-                openLastTabByDefault = false
-                if ShelfStateViewModel.shared.isEmpty || !Defaults[.openShelfByDefault] {
-                    currentView = .home
-                }
-            }
-        }
-    }
+    /// Single-source storage via `Defaults` so settings and views never disagree.
+    @Default(.musicLiveActivityEnabled) var musicLiveActivityEnabled: Bool
+    @Default(.openLastTabByDefault) var openLastTabByDefault: Bool
 
-    @AppStorage("openLastTabByDefault") var openLastTabByDefault: Bool = false {
-        didSet {
-            if openLastTabByDefault {
-                alwaysShowTabs = true
-            }
-        }
-    }
-    
     @Default(.hudReplacement) var hudReplacement: Bool
     
     // Legacy storage for migration
@@ -101,6 +101,7 @@ class BoringViewCoordinator: ObservableObject {
     @Published var optionKeyPressed: Bool = true
     private var accessibilityObserver: Any?
     private var hudReplacementCancellable: AnyCancellable?
+    private var defaultsChangeCancellables: Set<AnyCancellable> = []
 
     private init() {
         // Perform migration from name-based to UUID-based storage
@@ -136,6 +137,15 @@ class BoringViewCoordinator: ObservableObject {
             }
         }
 
+        // `@Default` properties on an ObservableObject still need an explicit
+        // objectWillChange signal for the SwiftUI hierarchy to refresh.
+        Defaults.publisher(.musicLiveActivityEnabled)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &defaultsChangeCancellables)
+        Defaults.publisher(.openLastTabByDefault)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &defaultsChangeCancellables)
+
         // Observe changes to hudReplacement
         hudReplacementCancellable = Defaults.publisher(.hudReplacement)
             .sink { [weak self] change in
@@ -155,17 +165,6 @@ class BoringViewCoordinator: ObservableObject {
                 }
             }
 
-        NotificationCenter.default.addObserver(
-            forName: .accessibilityAuthorizationChanged, object: nil, queue: .main
-        ) { [weak self] notification in
-            if let granted = notification.userInfo?["granted"] as? Bool, granted {
-                if Defaults[.hudReplacement] {
-                    Task { @MainActor in
-                        await MediaKeyInterceptor.shared.start(promptIfNeeded: false)
-                    }
-                }
-            }
-        }
 
         Task { @MainActor in
             helloAnimationRunning = firstLaunch
@@ -176,36 +175,6 @@ class BoringViewCoordinator: ObservableObject {
         }
     }
     
-    @objc func sneakPeekEvent(_ notification: Notification) {
-        let decoder = JSONDecoder()
-        if let decodedData = try? decoder.decode(
-            SharedSneakPeek.self, from: notification.userInfo?.first?.value as! Data)
-        {
-            let contentType =
-                decodedData.type == "brightness"
-                ? SneakContentType.brightness
-                : decodedData.type == "volume"
-                    ? SneakContentType.volume
-                    : decodedData.type == "backlight"
-                        ? SneakContentType.backlight
-                        : decodedData.type == "mic"
-                            ? SneakContentType.mic : SneakContentType.brightness
-
-            let formatter = NumberFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.numberStyle = .decimal
-            let value = CGFloat((formatter.number(from: decodedData.value) ?? 0.0).floatValue)
-            let icon = decodedData.icon
-
-            print("Decoded: \(decodedData), Parsed value: \(value)")
-
-            toggleSneakPeek(status: decodedData.show, type: contentType, value: value, icon: icon)
-
-        } else {
-            print("Failed to decode JSON data")
-        }
-    }
-
     func toggleSneakPeek(
         status: Bool, type: SneakContentType, duration: TimeInterval = 1.5, value: CGFloat = 0,
         icon: String = ""
@@ -226,9 +195,7 @@ class BoringViewCoordinator: ObservableObject {
             }
         }
 
-        if type == .mic {
-            currentMicStatus = value == 1
-        }
+
     }
 
     private var sneakPeekDuration: TimeInterval = 1.5

@@ -59,30 +59,18 @@ public final class AudioOutputDeviceManager: ObservableObject {
     }
 
     public func refreshDevices() {
-        var propertyAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-
-        var dataSize: UInt32 = 0
-        var status = AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &propertyAddress, 0, nil, &dataSize)
-        guard status == noErr else { return }
-
-        let deviceCount = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
-        var allDevices = [AudioDeviceID](repeating: 0, count: deviceCount)
-        status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &propertyAddress, 0, nil, &dataSize, &allDevices)
-        guard status == noErr else { return }
+        guard let allDevices = CoreAudioProperty.audioObjectArray(
+            AudioObjectID(kAudioObjectSystemObject),
+            kAudioHardwarePropertyDevices
+        ) else { return }
 
         // Get default output device
-        var defaultAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
         var defDevice: AudioDeviceID = 0
-        var defSize = UInt32(MemoryLayout<AudioDeviceID>.size)
-        _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &defaultAddr, 0, nil, &defSize, &defDevice)
+        _ = CoreAudioProperty.get(
+            AudioObjectID(kAudioObjectSystemObject),
+            kAudioHardwarePropertyDefaultOutputDevice,
+            into: &defDevice
+        )
         self.defaultDeviceID = defDevice
 
         var result: [AudioOutputDevice] = []
@@ -98,31 +86,36 @@ public final class AudioOutputDeviceManager: ObservableObject {
             AudioObjectGetPropertyDataSize(dev, &streamAddr, 0, nil, &streamSize)
             guard streamSize > 0 else { continue }
 
-            // Device Name
-            var nameAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioObjectPropertyName,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
+            // Input-only devices still report a stream size but expose zero output channels.
+            // Inspect the buffer list instead of guessing from the device name.
+            // `streamSize` covers a variable-length AudioBufferList (one AudioBuffer per
+            // stream), so allocate the full byte count — capacity: 1 overflows whenever a
+            // device exposes two or more output streams (aggregate/HDMI/audio interfaces).
+            let rawPointer = UnsafeMutableRawPointer.allocate(
+                byteCount: Int(streamSize),
+                alignment: MemoryLayout<AudioBufferList>.alignment
             )
-            var cfName: Unmanaged<CFString>?
-            var nameSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-            _ = AudioObjectGetPropertyData(dev, &nameAddr, 0, nil, &nameSize, &cfName)
-            let name = cfName?.takeRetainedValue() as String? ?? "Audio Device"
+            defer { rawPointer.deallocate() }
+            let bufferListPtr = rawPointer.bindMemory(
+                to: AudioBufferList.self,
+                capacity: 1
+            )
+            guard AudioObjectGetPropertyData(dev, &streamAddr, 0, nil, &streamSize, bufferListPtr) == noErr
+            else { continue }
+            let channelCount = UnsafeMutableAudioBufferListPointer(bufferListPtr)
+                .reduce(0) { $0 + Int($1.mNumberChannels) }
+            guard channelCount > 0 else { continue }
 
-            // Filter out input-only or microphone virtual devices if labeled as mic
-            if name.lowercased().contains("микрофон") || name.lowercased().contains("microphone") {
-                continue
-            }
+            // Device Name
+            let name = CoreAudioProperty.string(dev, kAudioObjectPropertyName) ?? "Audio Device"
 
             // Transport Type
-            var transportAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyTransportType,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
             var transport: UInt32 = 0
-            var transportSize = UInt32(MemoryLayout<UInt32>.size)
-            _ = AudioObjectGetPropertyData(dev, &transportAddr, 0, nil, &transportSize, &transport)
+            _ = CoreAudioProperty.get(
+                dev,
+                kAudioDevicePropertyTransportType,
+                into: &transport
+            )
 
             result.append(AudioOutputDevice(
                 id: dev,

@@ -180,6 +180,21 @@ class BoringViewModel: NSObject, ObservableObject {
     private var clickOutsideMonitor: Any?
     private var localClickOutsideMonitor: Any?
 
+    /// Timestamp of the last automatic `.agents` open caused by an approval/question.
+    /// Clicks in the IDE/terminal that happen at that exact moment must not dismiss
+    /// the notch before the user can read or answer the prompt.
+    private(set) var lastAgentAutoOpenAt: Date?
+    private let agentAutoOpenGraceInterval: TimeInterval = 1.5
+
+    var isWithinAgentAutoOpenGraceWindow: Bool {
+        guard let lastAgentAutoOpenAt else { return false }
+        return Date().timeIntervalSince(lastAgentAutoOpenAt) < agentAutoOpenGraceInterval
+    }
+
+    func noteAgentAutoOpen() {
+        lastAgentAutoOpenAt = Date()
+    }
+
     func startClickOutsideMonitoring() {
         stopClickOutsideMonitoring()
 
@@ -188,7 +203,8 @@ class BoringViewModel: NSObject, ObservableObject {
             Task { @MainActor in
                 guard self.notchState == .open,
                       !self.isBatteryPopoverActive,
-                      !SharingStateManager.shared.preventNotchClose else { return }
+                      !SharingStateManager.shared.preventNotchClose,
+                      !self.isWithinAgentAutoOpenGraceWindow else { return }
 
                 if !self.isMouseHovering() {
                     self.close()
@@ -198,7 +214,9 @@ class BoringViewModel: NSObject, ObservableObject {
 
         localClickOutsideMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self = self else { return event }
-            if self.notchState == .open && !self.isBatteryPopoverActive && !SharingStateManager.shared.preventNotchClose {
+            if self.notchState == .open && !self.isBatteryPopoverActive
+                && !SharingStateManager.shared.preventNotchClose
+                && !self.isWithinAgentAutoOpenGraceWindow {
                 if !self.isMouseHovering() {
                     self.close()
                 }
@@ -244,16 +262,27 @@ class BoringViewModel: NSObject, ObservableObject {
     }
 
     @Published var isPlayerDrawerOpen: Bool = false
+    /// The drawer tab currently selected on the player. Lives on the view model so
+    /// `currentOpenNotchSize` can size the drawer to the list it actually shows.
+    @Published var activePlayerDrawerTab: PlayerDrawerTab = .output
 
     var currentOpenNotchSize: CGSize {
         let width: CGFloat
         let height: CGFloat
-        switch coordinator.currentView {
+        switch coordinator.view(for: screenUUID) {
         case .home:
             width = 520
             if isPlayerDrawerOpen {
-                let count = AudioOutputDeviceManager.shared.devices.count
-                let drawerHeight = 36 + min(max(count, 1) * 36, 145)
+                let count: Int
+                switch activePlayerDrawerTab {
+                case .output:
+                    count = AudioOutputDeviceManager.shared.devices.count
+                case .apps:
+                    count = AppVolumeMixerManager.shared.apps.count
+                case .queue:
+                    count = YandexMusicService.shared.queue.count
+                }
+                let drawerHeight = 36 + min(CGFloat(max(count, 1)) * 36, 145)
                 height = 188 + CGFloat(drawerHeight)
             } else {
                 height = 188
@@ -310,11 +339,20 @@ class BoringViewModel: NSObject, ObservableObject {
             self.isPlayerDrawerOpen = false
         }
 
-        // Only reset tab to home if not in agents or calendar to prevent conflicting mid-air view swapping
-        if !ShelfStateViewModel.shared.isEmpty && Defaults[.openShelfByDefault] {
-            coordinator.currentView = .shelf
-        } else if !coordinator.openLastTabByDefault && coordinator.currentView != .agents && coordinator.currentView != .calendar && coordinator.currentView != .weather {
-            coordinator.currentView = .home
+        // Preserve tabs that must not be stolen on close. In particular an active
+        // agent approval/question must survive so the next open lands back on it.
+        let currentView = coordinator.view(for: screenUUID)
+        let preservesTab = coordinator.openLastTabByDefault
+            || currentView == .agents
+            || currentView == .calendar
+            || currentView == .weather
+
+        if !preservesTab {
+            if !ShelfStateViewModel.shared.isEmpty && Defaults[.openShelfByDefault] {
+                coordinator.setView(.shelf, for: screenUUID)
+            } else {
+                coordinator.setView(.home, for: screenUUID)
+            }
         }
     }
 

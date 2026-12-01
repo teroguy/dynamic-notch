@@ -22,10 +22,13 @@ enum PlayerDrawerTab: String, CaseIterable, Identifiable {
 struct NotchNookPlayerView: View {
     @ObservedObject var musicManager = MusicManager.shared
     @ObservedObject var yandexService = YandexMusicService.shared
+    @ObservedObject var appVolumeMixer = AppVolumeMixerManager.shared
     @EnvironmentObject var vm: BoringViewModel
     let albumArtNamespace: Namespace.ID
 
-    @State private var selectedDrawerTab: PlayerDrawerTab = .output
+    /// The selection lives on `BoringViewModel` so the notch can size the drawer
+    /// to whichever list (devices / apps / queue) is actually visible.
+    private var selectedDrawerTab: PlayerDrawerTab { vm.activePlayerDrawerTab }
     @State private var sliderValue: Double = 0
     @State private var dragging: Bool = false
     @State private var lastDragged: Date = .distantPast
@@ -178,7 +181,7 @@ struct NotchNookPlayerView: View {
                                 if vm.isPlayerDrawerOpen && selectedDrawerTab == .queue {
                                     vm.isPlayerDrawerOpen = false
                                 } else {
-                                    selectedDrawerTab = .queue
+                                    vm.activePlayerDrawerTab = .queue
                                     vm.isPlayerDrawerOpen = true
                                     Task { await yandexService.syncState() }
                                 }
@@ -329,11 +332,11 @@ struct NotchNookPlayerView: View {
                                 vm.isPlayerDrawerOpen = false
                             } else {
                                 if selectedDrawerTab == .queue {
-                                    selectedDrawerTab = .output
+                                    vm.activePlayerDrawerTab = .output
                                 }
                                 vm.isPlayerDrawerOpen = true
                                 AudioOutputDeviceManager.shared.refreshDevices()
-                                AppVolumeMixerManager.shared.refreshApps()
+                                AppVolumeMixerManager.shared.refreshApps(retryPermission: true)
                             }
                         }
                     }) {
@@ -369,7 +372,7 @@ struct NotchNookPlayerView: View {
                             if isYandexPlaying {
                                 Button(action: {
                                     withAnimation(.smooth(duration: 0.2)) {
-                                        selectedDrawerTab = .queue
+                                        vm.activePlayerDrawerTab = .queue
                                         Task { await yandexService.syncState() }
                                     }
                                 }) {
@@ -387,7 +390,7 @@ struct NotchNookPlayerView: View {
 
                             Button(action: {
                                 withAnimation(.smooth(duration: 0.2)) {
-                                    selectedDrawerTab = .output
+                                    vm.activePlayerDrawerTab = .output
                                     AudioOutputDeviceManager.shared.refreshDevices()
                                 }
                             }) {
@@ -404,8 +407,8 @@ struct NotchNookPlayerView: View {
 
                             Button(action: {
                                 withAnimation(.smooth(duration: 0.2)) {
-                                    selectedDrawerTab = .apps
-                                    AppVolumeMixerManager.shared.refreshApps()
+                                    vm.activePlayerDrawerTab = .apps
+                                    AppVolumeMixerManager.shared.refreshApps(retryPermission: true)
                                 }
                             }) {
                                 Text(String(localized: "Apps"))
@@ -619,8 +622,44 @@ struct NotchNookPlayerView: View {
 
     // [Image #17] Apps Volume Mixer List
     private var appsVolumeListView: some View {
-        let apps = AppVolumeMixerManager.shared.apps
-        return Group {
+        let apps = appVolumeMixer.apps
+        return VStack(spacing: 6) {
+            if appVolumeMixer.needsAudioCapturePermission {
+                Button(action: {
+                    AppVolumeMixerManager.openAudioCaptureSettings()
+                }) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "waveform.badge.exclamationmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.orange)
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(String(localized: "Grant System Audio Recording permission"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(.white)
+                            Text(String(localized: "Required to change volume per application"))
+                                .font(.system(size: 9))
+                                .foregroundColor(.gray)
+                                .lineLimit(1)
+                        }
+
+                        Spacer()
+
+                        Image(systemName: "arrow.up.forward.app")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.orange)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.orange.opacity(0.12))
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+
             if apps.isEmpty {
                 VStack(spacing: 4) {
                     Text(String(localized: "No audio apps detected"))
@@ -655,6 +694,11 @@ struct NotchNookPlayerView: View {
 // MARK: - [Image #17] VolumePill Capsule Slider
 struct VolumePillRow: View {
     @ObservedObject var item: AppVolumeItem
+    @ObservedObject var mixer = AppVolumeMixerManager.shared
+
+    private var isAdjustable: Bool {
+        item.supportsPerAppVolume && !mixer.needsAudioCapturePermission
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -686,9 +730,15 @@ struct VolumePillRow: View {
 
                     Spacer()
 
-                    Text("\(Int(item.volume * 100))%")
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .foregroundColor(.white.opacity(0.85))
+                    if item.supportsPerAppVolume {
+                        Text("\(Int(item.volume * 100))%")
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .foregroundColor(.white.opacity(0.85))
+                    } else {
+                        Image(systemName: "speaker.slash.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.45))
+                    }
                 }
                 .padding(.horizontal, 10)
             }
@@ -696,12 +746,17 @@ struct VolumePillRow: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
+                        guard isAdjustable else { return }
                         let fraction = max(0.0, min(1.0, value.location.x / width))
                         AppVolumeMixerManager.shared.setVolume(for: item, to: fraction)
                     }
             )
         }
         .frame(height: 32)
+        .opacity(isAdjustable ? 1.0 : 0.6)
+        .help(isAdjustable
+              ? Text("\(item.name)")
+              : Text(String(localized: "Per-app volume not supported for this app")))
     }
 }
 

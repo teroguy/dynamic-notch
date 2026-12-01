@@ -86,6 +86,12 @@ class AudioSpectrum: NSView {
         }
     }
     
+    deinit {
+        // The repeating timer outlived the view and kept firing after deallocation.
+        animationTimer?.invalidate()
+        animationTimer = nil
+    }
+
     private func resetBars() {
         for (i, barLayer) in barLayers.enumerated() {
             barLayer.removeAllAnimations()
@@ -115,6 +121,10 @@ struct AudioSpectrumView: NSViewRepresentable {
     
     func updateNSView(_ nsView: AudioSpectrum, context: Context) {
         nsView.setPlaying(isPlaying)
+    }
+
+    static func dismantleNSView(_ nsView: AudioSpectrum, coordinator: ()) {
+        nsView.setPlaying(false)
     }
 }
 

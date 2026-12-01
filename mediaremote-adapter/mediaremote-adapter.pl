@@ -255,6 +255,30 @@ if (defined shift @ARGV) {
   fail "Too many arguments";
 }
 
+# Parent-death guard: macOS has no prctl(PR_SET_PDEATHSIG), so a SIGKILLed app would
+# leave this streaming process orphaned forever. When the app supplies its PID, fork a
+# watchdog that terminates this process once that PID is gone.
+if (defined $ENV{MEDIAREMOTEADAPTER_PARENT_PID}
+  && $ENV{MEDIAREMOTEADAPTER_PARENT_PID} =~ /^[0-9]+$/) {
+  my $watched_parent_pid = $ENV{MEDIAREMOTEADAPTER_PARENT_PID};
+  my $watchdog_pid = fork();
+  if (defined $watchdog_pid && $watchdog_pid == 0) {
+    $SIG{TERM} = 'IGNORE';
+    $SIG{INT}  = 'IGNORE';
+    $SIG{HUP}  = 'IGNORE';
+    # The watchdog must not keep the JSON stream pipe open.
+    open(STDOUT, '>', '/dev/null');
+    open(STDERR, '>', '/dev/null');
+    while (1) {
+      sleep 1;
+      unless (kill 0, $watched_parent_pid) {
+        kill 'TERM', getppid();
+        exit 0;
+      }
+    }
+  }
+}
+
 my $symbol = DynaLoader::dl_find_symbol($handle, "$symbol_name")
   or fail "Symbol '$symbol_name' not found in $framework";
 DynaLoader::dl_install_xsub("main::$function_name", $symbol);

@@ -9,7 +9,8 @@ import Foundation
 import Combine
 import SwiftUI
 
-class SpotifyController: MediaControllerProtocol {
+// Playback state is mutated on the main actor; the instance is shared with async tasks.
+class SpotifyController: MediaControllerProtocol, @unchecked Sendable {
     func setFavorite(_ favorite: Bool) async {
         //Placeholder
     }

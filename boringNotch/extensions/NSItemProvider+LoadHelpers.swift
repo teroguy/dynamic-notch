@@ -29,6 +29,10 @@ extension NSItemProvider {
     func loadData() async -> Data? {
         NSLog(String(describing: self.registeredTypeIdentifiers))
         guard hasItemConformingToTypeIdentifier(UTType.data.identifier) else { return nil }
+        // The completion handler is @Sendable; NSItemProvider itself is not, so hand the
+        // mutable `suggestedName` access through an explicitly-unsafe reference instead of
+        // capturing `self`.
+        nonisolated(unsafe) let provider = self
         return await withCheckedContinuation { (cont: CheckedContinuation<Data?, Never>) in
             loadItem(forTypeIdentifier: UTType.data.identifier, options: nil) { item, error in
                 if let error = error {
@@ -41,7 +45,7 @@ extension NSItemProvider {
                         cont.resume(returning: nil)
                         return
                     }
-                    self.suggestedName = self.suggestedName ?? url.lastPathComponent
+                    provider.suggestedName = provider.suggestedName ?? url.lastPathComponent
                     
                     let fileManager = FileManager.default
                     let folderURL = url.deletingLastPathComponent()

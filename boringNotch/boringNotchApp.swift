@@ -71,7 +71,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var screenLockedObserver: Any?
     private var screenUnlockedObserver: Any?
     private var isScreenLocked: Bool = false
-    private var windowScreenDidChangeObserver: Any?
+    private var windowScreenDidChangeObservers: [ObjectIdentifier: Any] = [:]
+    private var sigtermSource: DispatchSourceSignal?
+    private var agentIntegrationObserver: AnyCancellable?
+    private var deprecationStatusObserver: AnyCancellable?
     private var dragDetectors: [String: DragDetector] = [:] // UUID -> DragDetector
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -92,6 +95,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         cleanupDragDetectors()
         cleanupWindows()
         XPCHelperClient.shared.stopMonitoringAccessibilityAuthorization()
+        // Destroy every private process tap synchronously; otherwise a muted tap
+        // could outlive the app and silence an application's audio.
+        MainActor.assumeIsolated {
+            AppVolumeMixerManager.shared.stopAll()
+        }
         AgentServer.shared.stop()
         MouseScrollService.shared.shutdown()
         MouseAccelerationService.shared.shutdown()
@@ -160,16 +168,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             windows.values.forEach { window in
                 window.close()
                 NotchSpaceManager.shared.notchSpace.windows.remove(window)
+                removeScreenDidChangeObserver(for: window)
             }
             windows.removeAll()
             viewModels.removeAll()
         } else if let window = window {
             window.close()
             NotchSpaceManager.shared.notchSpace.windows.remove(window)
-            if let obs = windowScreenDidChangeObserver {
-                NotificationCenter.default.removeObserver(obs)
-                windowScreenDidChangeObserver = nil
-            }
+            removeScreenDidChangeObserver(for: window)
             self.window = nil
         }
     }
@@ -232,10 +238,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         guard let uuid = screen.displayUUID else { return }
         
         if Defaults[.showOnAllDisplays], let viewModel = viewModels[uuid] {
-            coordinator.currentView = .shelf
+            coordinator.setView(.shelf, for: uuid)
             viewModel.open()
         } else if !Defaults[.showOnAllDisplays], let windowScreen = window?.screen, screen == windowScreen {
-            coordinator.currentView = .shelf
+            coordinator.setView(.shelf, for: vm.screenUUID)
             vm.open()
         }
     }
@@ -261,8 +267,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         window.orderFrontRegardless()
         NotchSpaceManager.shared.notchSpace.windows.insert(window)
 
-        // Observe when the window's screen changes so we can update drag detectors
-        windowScreenDidChangeObserver = NotificationCenter.default.addObserver(
+        // Observe when the window's screen changes so we can update drag detectors.
+        // Keep one observer per window so multi-display mode never overwrites (and leaks) another window's token.
+        let observer = NotificationCenter.default.addObserver(
             forName: NSWindow.didChangeScreenNotification,
             object: window,
             queue: .main) { [weak self] _ in
@@ -270,7 +277,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     self?.setupDragDetectors()
                 }
         }
+        windowScreenDidChangeObservers[ObjectIdentifier(window)] = observer
         return window
+    }
+
+    private func removeScreenDidChangeObserver(for window: NSWindow) {
+        if let observer = windowScreenDidChangeObservers.removeValue(forKey: ObjectIdentifier(window)) {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     @MainActor
@@ -289,6 +303,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+
+        // Exit cleanly on SIGTERM (launchd, kill, installer scripts) instead of requiring SIGKILL,
+        // so children and observers are torn down by applicationWillTerminate.
+        signal(SIGTERM, SIG_IGN)
+        let sigtermSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        sigtermSource.setEventHandler {
+            NSApp.terminate(nil)
+        }
+        sigtermSource.resume()
+        self.sigtermSource = sigtermSource
 
         NotificationCenter.default.addObserver(
             self,
@@ -410,11 +434,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if !Defaults[.showOnAllDisplays] {
-            let viewModel = self.vm
-            let window = createBoringNotchWindow(
-                for: NSScreen.main ?? NSScreen.screens.first!, with: viewModel)
-            self.window = window
-            adjustWindowPosition(changeAlpha: true)
+            if let screen = NSScreen.main ?? NSScreen.screens.first {
+                let viewModel = self.vm
+                let window = createBoringNotchWindow(for: screen, with: viewModel)
+                self.window = window
+                adjustWindowPosition(changeAlpha: true)
+            } else {
+                // Headless / clamshell / disconnected display at launch: never force-unwrap.
+                // screenConfigurationDidChange creates the window as soon as a screen appears.
+                print("[AppDelegate] No screens available at launch; deferring notch window creation")
+            }
         } else {
             adjustWindowPosition(changeAlpha: true)
         }
@@ -426,19 +455,53 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 self.showOnboardingWindow()
             }
             playWelcomeSound()
-        } else if MusicManager.shared.isNowPlayingDeprecated
-            && Defaults[.mediaController] == .nowPlaying
-        {
-            DispatchQueue.main.async {
-                self.showOnboardingWindow(step: .musicPermission)
-            }
+        } else if MusicManager.shared.isDeprecationStatusResolved {
+            showMusicPermissionOnboardingIfNeeded()
+        } else {
+            // The deprecation probe runs asynchronously inside MusicManager.init(). Reading
+            // isNowPlayingDeprecated right now would always see the default false, so wait
+            // for the probe to resolve before deciding about the .musicPermission step.
+            deprecationStatusObserver = MusicManager.shared.$isDeprecationStatusResolved
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] resolved in
+                    guard resolved, let self = self else { return }
+                    self.showMusicPermissionOnboardingIfNeeded()
+                    self.deprecationStatusObserver = nil
+                }
         }
 
         previousScreens = NSScreen.screens
 
-        if Defaults[.enableAgentIntegration] {
-            AgentServer.shared.start()
-            AgentHookInstaller.shared.ensureInstalledIfNeeded()
+        // Stage-2 forced Antigravity approvals on for every install. Antigravity IDE's
+        // Turbo/Review policy cannot be detected from hooks, so restore the opt-in
+        // default once; questions and Claude approvals are unaffected.
+        if !Defaults[.didMigrateAntigravityApprovalDefaultV2] {
+            Defaults[.antigravityRequireToolApproval] = false
+            Defaults[.didMigrateAntigravityApprovalDefaultV2] = true
+        }
+
+        // Defaults reads persisted values only, so an explicit -enableAgentIntegration NO
+        // launch argument must be honoured before the persisted flag is consulted. When the
+        // override is present the setting is ignored for the whole run (no observer either),
+        // so neither the socket server nor the hook files are touched.
+        if Self.agentIntegrationDisabledByCLI() {
+            print("[AppDelegate] Agent integration disabled by command line override")
+        } else {
+            if Defaults[.enableAgentIntegration] {
+                AgentServer.shared.start()
+                AgentHookInstaller.shared.ensureInstalledIfNeeded()
+            }
+
+            // Reflect later changes of the setting without requiring an app restart.
+            agentIntegrationObserver = Defaults.publisher(.enableAgentIntegration)
+                .sink { change in
+                    if change.newValue {
+                        AgentServer.shared.start()
+                        AgentHookInstaller.shared.ensureInstalledIfNeeded()
+                    } else {
+                        AgentServer.shared.stop()
+                    }
+                }
         }
 
         // Mouse enhancements (smooth/linear scroll, acceleration off)
@@ -446,6 +509,36 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         MouseScrollService.shared.start()
         _ = YandexMusicService.shared
         _ = WeatherService.shared
+    }
+
+    /// Shows the media-permission onboarding step only when NowPlaying is unavailable
+    /// and the user actually relies on the NowPlaying controller.
+    @MainActor
+    private func showMusicPermissionOnboardingIfNeeded() {
+        guard MusicManager.shared.isNowPlayingDeprecated,
+              Defaults[.mediaController] == .nowPlaying else { return }
+        DispatchQueue.main.async {
+            self.showOnboardingWindow(step: .musicPermission)
+        }
+    }
+
+    /// True when the process was launched with an explicit -enableAgentIntegration NO|0|false override.
+    private static func agentIntegrationDisabledByCLI() -> Bool {
+        let arguments = CommandLine.arguments
+        for (index, argument) in arguments.enumerated() {
+            let value: String?
+            if argument == "-enableAgentIntegration", index + 1 < arguments.count {
+                value = arguments[index + 1]
+            } else if argument.hasPrefix("-enableAgentIntegration=") {
+                value = String(argument.dropFirst("-enableAgentIntegration=".count))
+            } else {
+                value = nil
+            }
+            if let value = value {
+                return ["NO", "0", "FALSE"].contains(value.uppercased())
+            }
+        }
+        return false
     }
 
     func playWelcomeSound() {
@@ -493,6 +586,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 if let window = windows[uuid] {
                     window.close()
                     NotchSpaceManager.shared.notchSpace.windows.remove(window)
+                    removeScreenDidChangeObserver(for: window)
                     windows.removeValue(forKey: uuid)
                     viewModels.removeValue(forKey: uuid)
                 }

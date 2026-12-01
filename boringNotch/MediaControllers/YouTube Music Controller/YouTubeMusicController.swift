@@ -10,7 +10,8 @@ import Foundation
 import Combine
 import SwiftUI
 
-final class YouTubeMusicController: MediaControllerProtocol {
+// State flows through async tasks and the web-socket callbacks; the instance is shared.
+final class YouTubeMusicController: MediaControllerProtocol, @unchecked Sendable {
     // MARK: - Published Properties
     @Published var playbackState = PlaybackState(
         bundleIdentifier: YouTubeMusicConfiguration.default.bundleIdentifier
@@ -183,9 +184,10 @@ final class YouTubeMusicController: MediaControllerProtocol {
             return
         }
         
+        // Keep appStateObserver alive: it is the only listener that notices this app being
+        // relaunched. It is cancelled in deinit only.
         Task { @MainActor in
             stopPeriodicUpdates()
-            appStateObserver?.cancel()
         }
         
         Task {

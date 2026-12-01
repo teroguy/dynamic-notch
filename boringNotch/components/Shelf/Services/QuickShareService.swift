@@ -51,7 +51,15 @@ class QuickShareService: ObservableObject {
 
         for svc in services {
             let title = svc.title
-            let imgData = svc.image.tiffRepresentation
+            // Placeholder/empty service icons make ImageIO log
+            // "CGImageDestinationFinalize failed" on every launch; skip them.
+            let icon = svc.image
+            let imgData: Data?
+            if icon.size == .zero || icon.representations.isEmpty {
+                imgData = nil
+            } else {
+                imgData = icon.tiffRepresentation
+            }
             let supportsRawText = svc.canPerform(withItems: ["Test Text"])
             let provider = QuickShareProvider(id: title, imageData: imgData, supportsRawText: supportsRawText)
             if !providers.contains(provider) {
@@ -110,7 +118,12 @@ class QuickShareService: ObservableObject {
     
     // MARK: - Sharing
     @MainActor
-    func shareFilesOrText(_ items: [Any], using provider: QuickShareProvider, from view: NSView?) async {
+    func shareFilesOrText(
+        _ items: [Any],
+        using provider: QuickShareProvider,
+        from view: NSView?,
+        cleanupAfterShare cleanupURL: URL? = nil
+    ) async {
         let fileURLs = items.compactMap { $0 as? URL }.filter { $0.isFileURL }
         // Stop any previous sharing access
         stopSharingAccessingURLs()
@@ -123,6 +136,14 @@ class QuickShareService: ObservableObject {
             self?.stopSharingAccessingURLs()
         }
         lifecycleDelegate = delegate
+
+        if let cleanupURL = cleanupURL {
+            // The share extension reads the temporary file asynchronously, so deleting it
+            // right after `perform` raced the reader. Keep it well past any share hand-off.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+                TemporaryFileStorageService.shared.removeTemporaryFileIfNeeded(at: cleanupURL)
+            }
+        }
 
         if let svc = cachedServices[provider.id], svc.canPerform(withItems: items) {
             // For direct service path, explicitly mark service interaction start
@@ -171,8 +192,8 @@ private class SharingServiceDelegate: NSObject {}
                 await shareFilesOrText([text], using: shareProvider, from: view)
             } else {
                 if let tempTextURL = await TemporaryFileStorageService.shared.createTempFile(for: .text(text)) {
-                    await shareFilesOrText([tempTextURL], using: shareProvider, from: view)
-                    TemporaryFileStorageService.shared.removeTemporaryFileIfNeeded(at: tempTextURL)
+                    await shareFilesOrText(
+                        [tempTextURL], using: shareProvider, from: view, cleanupAfterShare: tempTextURL)
                 } else {
                     await shareFilesOrText([text], using: shareProvider, from: view)
                 }

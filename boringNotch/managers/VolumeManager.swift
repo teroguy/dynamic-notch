@@ -25,10 +25,29 @@ final class VolumeManager: NSObject, ObservableObject {
     private var previousVolumeBeforeMute: Float32 = 0.2
     private var softwareMuted: Bool = false
 
+    /// Output device whose volume/mute listeners are currently attached.
+    private var currentDeviceID: AudioObjectID = kAudioObjectUnknown
+    private var deviceListeners: [DeviceListener] = []
+    private var systemListenerBlock: AudioObjectPropertyListenerBlock?
+    private let listenerQueue = DispatchQueue(label: "com.theboringteam.boringnotch.volume-listener")
+
     private override init() {
         super.init()
         setupAudioListener()
         fetchCurrentVolume()
+    }
+
+    deinit {
+        removeDeviceListeners()
+        if let systemListenerBlock = systemListenerBlock {
+            var defaultDevAddr = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject), &defaultDevAddr, listenerQueue, systemListenerBlock)
+        }
     }
 
     var shouldShowOverlay: Bool { Date().timeIntervalSince(lastChangeAt) < visibleDuration }
@@ -103,19 +122,10 @@ final class VolumeManager: NSObject, ObservableObject {
     // MARK: - CoreAudio Helpers
     private func systemOutputDeviceID() -> AudioObjectID {
         var defaultDeviceID = kAudioObjectUnknown
-        var propertyAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var dataSize = UInt32(MemoryLayout<AudioObjectID>.size)
-        let status = AudioObjectGetPropertyData(
+        let status = CoreAudioProperty.get(
             AudioObjectID(kAudioObjectSystemObject),
-            &propertyAddress,
-            0,
-            nil,
-            &dataSize,
-            &defaultDeviceID
+            kAudioHardwarePropertyDefaultOutputDevice,
+            into: &defaultDeviceID
         )
         if status != noErr { return kAudioObjectUnknown }
         return defaultDeviceID
@@ -169,20 +179,41 @@ final class VolumeManager: NSObject, ObservableObject {
         }
     }
 
-    private func setupAudioListener() {
-        let deviceID = systemOutputDeviceID()
-        guard deviceID != kAudioObjectUnknown else { return }
+    private struct DeviceListener {
+        let objectID: AudioObjectID
+        let address: AudioObjectPropertyAddress
+        let block: AudioObjectPropertyListenerBlock
+    }
 
+    private func setupAudioListener() {
+        // System-wide listener: the volume/mute listeners below belong to one specific
+        // device, so they must be re-attached whenever the default output changes.
         var defaultDevAddr = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultOutputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject), &defaultDevAddr, nil
-        ) { _, _ in
+        let systemBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self = self else { return }
+            self.attachDeviceListeners()
             self.fetchCurrentVolume()
         }
+        if AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &defaultDevAddr, listenerQueue, systemBlock
+        ) == noErr {
+            systemListenerBlock = systemBlock
+        }
+
+        attachDeviceListeners()
+    }
+
+    /// Re-binds volume/mute listeners to the current default output device.
+    private func attachDeviceListeners() {
+        removeDeviceListeners()
+
+        let deviceID = systemOutputDeviceID()
+        currentDeviceID = deviceID
+        guard deviceID != kAudioObjectUnknown else { return }
 
         var masterAddr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyVolumeScalar,
@@ -190,9 +221,7 @@ final class VolumeManager: NSObject, ObservableObject {
             mElement: kAudioObjectPropertyElementMain
         )
         if AudioObjectHasProperty(deviceID, &masterAddr) {
-            AudioObjectAddPropertyListenerBlock(deviceID, &masterAddr, nil) { _, _ in
-                self.fetchCurrentVolume()
-            }
+            addListener(deviceID: deviceID, address: masterAddr)
         } else {
             for ch in [UInt32(1), UInt32(2)] {
                 var chAddr = AudioObjectPropertyAddress(
@@ -201,9 +230,7 @@ final class VolumeManager: NSObject, ObservableObject {
                     mElement: ch
                 )
                 if AudioObjectHasProperty(deviceID, &chAddr) {
-                    AudioObjectAddPropertyListenerBlock(deviceID, &chAddr, nil) { _, _ in
-                        self.fetchCurrentVolume()
-                    }
+                    addListener(deviceID: deviceID, address: chAddr)
                 }
             }
         }
@@ -215,10 +242,28 @@ final class VolumeManager: NSObject, ObservableObject {
             mElement: kAudioObjectPropertyElementMain
         )
         if AudioObjectHasProperty(deviceID, &muteAddr) {
-            AudioObjectAddPropertyListenerBlock(deviceID, &muteAddr, nil) { _, _ in
-                self.fetchCurrentVolume()
-            }
+            addListener(deviceID: deviceID, address: muteAddr)
         }
+    }
+
+    private func addListener(deviceID: AudioObjectID, address: AudioObjectPropertyAddress) {
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.fetchCurrentVolume()
+        }
+        var addr = address
+        guard AudioObjectAddPropertyListenerBlock(deviceID, &addr, listenerQueue, block) == noErr else {
+            return
+        }
+        deviceListeners.append(DeviceListener(objectID: deviceID, address: addr, block: block))
+    }
+
+    private func removeDeviceListeners() {
+        for listener in deviceListeners {
+            var addr = listener.address
+            AudioObjectRemovePropertyListenerBlock(
+                listener.objectID, &addr, listenerQueue, listener.block)
+        }
+        deviceListeners.removeAll()
     }
 
     private func readVolumeInternal() -> Float32? {

@@ -1,9 +1,11 @@
 import Foundation
 import Cocoa
 import ApplicationServices
-import AsyncXPCConnection
+@preconcurrency import AsyncXPCConnection
 
-final class XPCHelperClient: NSObject {
+// Thread-safety of the mutable state is handled explicitly (NSLock around the monitor
+// count, main-actor isolated XPC connection), so the client can cross concurrency domains.
+final class XPCHelperClient: NSObject, @unchecked Sendable {
     nonisolated static let shared = XPCHelperClient()
     
     private let serviceName = "theboringteam.boringnotch.BoringNotchXPCHelper"
@@ -12,6 +14,9 @@ final class XPCHelperClient: NSObject {
     private var connection: NSXPCConnection?
     private var lastKnownAuthorization: Bool?
     private var monitoringTask: Task<Void, Never>?
+    /// Number of owners currently interested in the authorization watch.
+    private let monitoringLock = NSLock()
+    private var monitoringCount: Int = 0
     
     deinit {
         connection?.invalidate()
@@ -72,12 +77,15 @@ final class XPCHelperClient: NSObject {
 
     // MARK: - Monitoring
     nonisolated func startMonitoringAccessibilityAuthorization(every interval: TimeInterval = 3.0) {
-        // Ensure only one monitor exists
-        stopMonitoringAccessibilityAuthorization()
+        monitoringLock.lock()
+        monitoringCount += 1
+        let needsMonitor = monitoringTask == nil
+        monitoringLock.unlock()
+        guard needsMonitor else { return }
+
         monitoringTask = Task.detached { [weak self] in
             guard let self = self else { return }
             while !Task.isCancelled {
-                // Call the helper method periodically which will notify on change
                 _ = await self.isAccessibilityAuthorized()
                 do {
                     try await Task.sleep(for: .seconds(interval))
@@ -86,9 +94,15 @@ final class XPCHelperClient: NSObject {
         }
     }
 
+    /// Reference-counted: closing one settings pane must not stop the watch another pane still relies on.
     nonisolated func stopMonitoringAccessibilityAuthorization() {
-        monitoringTask?.cancel()
-        monitoringTask = nil
+        monitoringLock.lock()
+        if monitoringCount > 0 { monitoringCount -= 1 }
+        let shouldStop = monitoringCount == 0
+        let task = monitoringTask
+        if shouldStop { monitoringTask = nil }
+        monitoringLock.unlock()
+        if shouldStop { task?.cancel() }
     }
 
     // Expose whether the client is actively monitoring (useful for tests/debug)
@@ -98,85 +112,31 @@ final class XPCHelperClient: NSObject {
     
     // MARK: - Accessibility
     
+    // Accessibility is a TCC permission of the main app bundle, so it is checked and
+    // requested here instead of through the helper's separate identity.
     nonisolated func requestAccessibilityAuthorization() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         AXIsProcessTrustedWithOptions(options)
-
-        Task {
-            let service = await MainActor.run {
-                ensureRemoteService()
-            }
-            try? await service.withService { service in
-                service.requestAccessibilityAuthorization()
-            }
-        }
     }
 
     nonisolated func isAccessibilityAuthorized() async -> Bool {
-        if AXIsProcessTrusted() {
-            await MainActor.run {
-                notifyAuthorizationChange(true)
-            }
-            return true
+        let isTrusted = AXIsProcessTrusted()
+        await MainActor.run {
+            notifyAuthorizationChange(isTrusted)
         }
-
-        do {
-            let service = await MainActor.run {
-                ensureRemoteService()
-            }
-            let result: Bool = try await service.withContinuation { service, continuation in
-                service.isAccessibilityAuthorized { authorized in
-                    continuation.resume(returning: authorized)
-                }
-            }
-            let isTrusted = result || AXIsProcessTrusted()
-            await MainActor.run {
-                notifyAuthorizationChange(isTrusted)
-            }
-            return isTrusted
-        } catch {
-            let isTrusted = AXIsProcessTrusted()
-            await MainActor.run {
-                notifyAuthorizationChange(isTrusted)
-            }
-            return isTrusted
-        }
+        return isTrusted
     }
 
     nonisolated func ensureAccessibilityAuthorization(promptIfNeeded: Bool) async -> Bool {
-        if AXIsProcessTrusted() {
-            await MainActor.run {
-                notifyAuthorizationChange(true)
-            }
-            return true
-        }
-
-        if promptIfNeeded {
+        if promptIfNeeded && !AXIsProcessTrusted() {
             let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
             AXIsProcessTrustedWithOptions(options)
         }
-
-        do {
-            let service = await MainActor.run {
-                ensureRemoteService()
-            }
-            let result: Bool = try await service.withContinuation { service, continuation in
-                service.ensureAccessibilityAuthorization(promptIfNeeded) { authorized in
-                    continuation.resume(returning: authorized)
-                }
-            }
-            let isTrusted = result || AXIsProcessTrusted()
-            await MainActor.run {
-                notifyAuthorizationChange(isTrusted)
-            }
-            return isTrusted
-        } catch {
-            let isTrusted = AXIsProcessTrusted()
-            await MainActor.run {
-                notifyAuthorizationChange(isTrusted)
-            }
-            return isTrusted
+        let isTrusted = AXIsProcessTrusted()
+        await MainActor.run {
+            notifyAuthorizationChange(isTrusted)
         }
+        return isTrusted
     }
     
     // MARK: - Keyboard Brightness

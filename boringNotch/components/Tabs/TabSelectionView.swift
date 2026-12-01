@@ -31,11 +31,11 @@ struct TabSelectionView: View {
     var body: some View {
         HStack(spacing: 4) {
             ForEach(tabs) { tab in
-                let isSelected = coordinator.currentView == tab.view
+                let isSelected = coordinator.view(for: vm.screenUUID) == tab.view
 
                 Button(action: {
                     withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
-                        coordinator.currentView = tab.view
+                        coordinator.setView(tab.view, for: vm.screenUUID)
                     }
                 }) {
                     HStack(spacing: 5) {

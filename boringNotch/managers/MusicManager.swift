@@ -22,7 +22,10 @@ class MusicManager: ObservableObject {
     private var debounceIdleTask: Task<Void, Never>?
 
     // Helper to check if macOS has removed support for NowPlayingController
-    public private(set) var isNowPlayingDeprecated: Bool = false
+    @Published public private(set) var isNowPlayingDeprecated: Bool = false
+    /// Becomes true once the asynchronous deprecation probe finished, so launch-time
+    /// onboarding decisions never read the still-default `false`.
+    @Published public private(set) var isDeprecationStatusResolved: Bool = false
     private let mediaChecker = MediaChecker()
 
     // Active controller
@@ -86,7 +89,9 @@ class MusicManager: ObservableObject {
                 print("Failed to check deprecation status: \(error). Defaulting to false.")
                 self.isNowPlayingDeprecated = false
             }
-            
+
+            self.isDeprecationStatusResolved = true
+
             // Initialize the active controller after deprecation check
             self.setActiveControllerBasedOnPreference()
         }
@@ -280,6 +285,9 @@ class MusicManager: ObservableObject {
             if isYandex {
                 self.canFavoriteTrack = true
                 _ = YandexMusicService.shared
+            } else {
+                // Do not keep the Yandex-only capability when another player takes over.
+                self.canFavoriteTrack = activeController?.supportsFavorite ?? false
             }
         }
 
@@ -664,13 +672,14 @@ class MusicManager: ObservableObject {
         post(down: false)
     }
 
+    // Transport controls must issue exactly one command: the active controller owns playback
+    // whenever it exists, and the global media key is only a fallback when there is none.
+    // Sending both made every play/pause and skip fire twice for third-party players.
     func togglePlay() {
         Task {
-            let bundle = bundleIdentifier?.lowercased() ?? ""
-            if bundle.contains("music") && !bundle.contains("yandex") {
-                await activeController?.togglePlay()
+            if let controller = activeController {
+                await controller.togglePlay()
             } else {
-                await activeController?.togglePlay()
                 self.sendSystemMediaKey(16)
             }
         }
@@ -678,11 +687,9 @@ class MusicManager: ObservableObject {
 
     func nextTrack() {
         Task {
-            let bundle = bundleIdentifier?.lowercased() ?? ""
-            if bundle.contains("music") && !bundle.contains("yandex") {
-                await activeController?.nextTrack()
+            if let controller = activeController {
+                await controller.nextTrack()
             } else {
-                await activeController?.nextTrack()
                 self.sendSystemMediaKey(19)
             }
         }
@@ -690,11 +697,9 @@ class MusicManager: ObservableObject {
 
     func previousTrack() {
         Task {
-            let bundle = bundleIdentifier?.lowercased() ?? ""
-            if bundle.contains("music") && !bundle.contains("yandex") {
-                await activeController?.previousTrack()
+            if let controller = activeController {
+                await controller.previousTrack()
             } else {
-                await activeController?.previousTrack()
                 self.sendSystemMediaKey(20)
             }
         }

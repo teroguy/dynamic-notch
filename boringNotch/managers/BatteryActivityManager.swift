@@ -15,7 +15,7 @@ class BatteryActivityManager {
     var onTimeToFullChargeChange: ((Int) -> Void)?
 
     private var batterySource: CFRunLoopSource?
-    private var observers: [(BatteryEvent) -> Void] = []
+    private var observers: [UUID: (BatteryEvent) -> Void] = [:]
     private var previousBatteryInfo: BatteryInfo?
     private var notificationQueue: [BatteryEvent] = []
     private var isProcessingNotifications = false
@@ -75,13 +75,15 @@ class BatteryActivityManager {
             return
         }
         batterySource = powerSource
-        CFRunLoopAddSource(CFRunLoopGetCurrent(), powerSource, .defaultMode)
+        // Always bind to the main run loop: otherwise the source follows whichever thread
+        // happened to initialize the singleton.
+        CFRunLoopAddSource(CFRunLoopGetMain(), powerSource, .defaultMode)
     }
 
     /// Stops monitoring battery changes
     private func stopMonitoring() {
         if let powerSource = batterySource {
-            CFRunLoopRemoveSource(CFRunLoopGetCurrent(), powerSource, .defaultMode)
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .defaultMode)
             batterySource = nil
         }
     }
@@ -280,17 +282,17 @@ class BatteryActivityManager {
     
     /// Adds an observer to listen to battery changes
     /// - Parameter observer: The observer closure to be called on battery events
-    /// - Returns: The ID of the observer for later removal
-    func addObserver(_ observer: @escaping (BatteryEvent) -> Void) -> Int {
-        observers.append(observer)
-        return observers.count - 1
+    /// - Returns: A stable token for later removal (array indices shifted after each removal).
+    func addObserver(_ observer: @escaping (BatteryEvent) -> Void) -> UUID {
+        let token = UUID()
+        observers[token] = observer
+        return token
     }
 
-    /// Removes an observer by its ID
-    /// - Parameter id: The ID of the observer to be removed
-    func removeObserver(byId id: Int) {
-        guard id >= 0 && id < observers.count else { return }
-        observers.remove(at: id)
+    /// Removes an observer by its token
+    /// - Parameter id: The token returned by `addObserver(_:)`
+    func removeObserver(byId id: UUID) {
+        observers.removeValue(forKey: id)
     }
     
     /// Notifies all observers of a battery event
@@ -298,7 +300,7 @@ class BatteryActivityManager {
     private func notifyObservers(event: BatteryEvent) {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            for observer in self.observers {
+            for observer in self.observers.values {
                 observer(event)
             }
         }

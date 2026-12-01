@@ -17,7 +17,7 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
     @Published public private(set) var weather: WeatherData?
     @Published public private(set) var isLoading: Bool = false
     @Published public private(set) var lastError: String?
-    @Published public private(set) var detectedCity: String = "Тюмень"
+    @Published public private(set) var detectedCity: String = ""
 
     private let locationManager = CLLocationManager()
     private var currentLocation: CLLocationCoordinate2D?
@@ -44,7 +44,7 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
         // Start location updates
         let status = locationManager.authorizationStatus
         if status == .notDetermined {
-            locationManager.requestAlwaysAuthorization()
+            locationManager.requestWhenInUseAuthorization()
         } else if isLocationAuthorized {
             locationManager.startUpdatingLocation()
         }
@@ -86,7 +86,7 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
     private func reverseGeocode(latitude: Double, longitude: Double) {
         let location = CLLocation(latitude: latitude, longitude: longitude)
         let geocoder = CLGeocoder()
-        geocoder.reverseGeocodeLocation(location, preferredLocale: Locale(identifier: "ru_RU")) { [weak self] placemarks, _ in
+        geocoder.reverseGeocodeLocation(location, preferredLocale: Locale.current) { [weak self] placemarks, _ in
             if let placemark = placemarks?.first {
                 let city = placemark.locality ?? placemark.subAdministrativeArea ?? placemark.administrativeArea ?? placemark.name
                 if let c = city, !c.isEmpty {
@@ -105,14 +105,16 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
         }
     }
 
-    private func getCoordinates() -> (Double, Double) {
+    private func getCoordinates() -> (Double, Double)? {
         if let loc = currentLocation {
             return (loc.latitude, loc.longitude)
         }
         if let cached = readCachedCoordinatesFromAppleWeather() {
             return cached
         }
-        return (57.155, 65.537)
+        // Never invent a location (the old hardcoded fallback showed another city's
+        // weather to every user who denied Location access).
+        return nil
     }
 
     @MainActor
@@ -121,7 +123,11 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
         isLoading = true
         lastError = nil
 
-        let coords = getCoordinates()
+        guard let coords = getCoordinates() else {
+            isLoading = false
+            lastError = String(localized: "Location unavailable — grant Location access to show local weather.")
+            return
+        }
 
         // 1. Try Apple WeatherKit with wdsAuthToken
         if let token = readAppleWeatherToken() {
@@ -153,7 +159,9 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
     private func fetchAppleWeather(latitude: Double, longitude: Double, token: String) async -> WeatherData? {
         let latStr = String(format: "%.3f", latitude)
         let lonStr = String(format: "%.3f", longitude)
-        let urlString = "https://weatherkit.apple.com/api/v1/weather/ru/\(latStr)/\(lonStr)?dataSets=currentWeather,forecastHourly,forecastDaily"
+        // WeatherKit expects a bare language code (e.g. "en", "ru"), not a full locale identifier.
+        let weatherLanguage = Locale.current.language.languageCode?.identifier ?? Locale.current.identifier
+        let urlString = "https://weatherkit.apple.com/api/v1/weather/\(weatherLanguage)/\(latStr)/\(lonStr)?dataSets=currentWeather,forecastHourly,forecastDaily"
         guard let url = URL(string: urlString) else { return nil }
 
         var request = URLRequest(url: url)
@@ -314,13 +322,16 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
                 let df = DateFormatter()
                 df.dateFormat = "yyyy-MM-dd"
 
-                for i in 0..<min(times.count, 10) {
+                // Guard every parallel array: Open-Meteo may return mismatched lengths.
+                let dailyCount = min(times.count, maxTemps.count, minTemps.count, codes.count, 10)
+
+                for i in 0..<dailyCount {
                     let dStr = times[i]
                     let date = df.date(from: dStr) ?? Date()
                     let maxT = maxTemps[i]
                     let minT = minTemps[i]
                     let c = wmoToConditionCode(codes[i])
-                    let p = precips?[i] ?? 0.0
+                    let p = precips.flatMap { $0.indices.contains(i) ? $0[i] : nil } ?? 0.0
 
                     if i == 0 {
                         todayHigh = maxT
@@ -351,13 +362,16 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
                 hf.dateFormat = "yyyy-MM-dd'T'HH:mm"
                 let now = Date().addingTimeInterval(-1800)
 
-                for i in 0..<times.count {
+                // Guard every parallel array: Open-Meteo may return mismatched lengths.
+                let hourlyCount = min(times.count, temps.count, codes.count)
+
+                for i in 0..<hourlyCount {
                     let dStr = times[i]
                     guard let date = hf.date(from: dStr), date >= now else { continue }
                     let t = temps[i]
                     let c = wmoToConditionCode(codes[i])
-                    let p = precips?[i] ?? 0.0
-                    let day = (isDays?[i] ?? 1) == 1
+                    let p = precips.flatMap { $0.indices.contains(i) ? $0[i] : nil } ?? 0.0
+                    let day = (isDays.flatMap { $0.indices.contains(i) ? $0[i] : nil } ?? 1) == 1
 
                     hourlyItems.append(HourlyForecastItem(
                         dateISO: dStr,
@@ -445,7 +459,7 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
             defer { sqlite3_finalize(stmt) }
             if sqlite3_step(stmt) == SQLITE_ROW, let cString = sqlite3_column_text(stmt, 0) {
                 let urlStr = String(cString: cString)
-                let pattern = #"/(\d+\.\d+)/(\d+\.\d+)"#
+                let pattern = #"/(-?\d+\.\d+)/(-?\d+\.\d+)"#
                 if let regex = try? NSRegularExpression(pattern: pattern),
                    let match = regex.firstMatch(in: urlStr, range: NSRange(urlStr.startIndex..., in: urlStr)) {
                     if let latRange = Range(match.range(at: 1), in: urlStr),

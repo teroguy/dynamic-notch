@@ -195,9 +195,14 @@ class CalendarManager: ObservableObject {
         self.events = eventsResult
 
         let cal = Calendar.current
-        let today = cal.startOfDay(for: Date())
-        if let start = cal.date(byAdding: .day, value: -7, to: today),
-           let end = cal.date(byAdding: .day, value: 16, to: today) {
+        let anchor = cal.startOfDay(for: currentWeekStartDate)
+        let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: anchor)) ?? anchor
+        // The month grid renders the leading/trailing days of the adjacent months and the
+        // agenda looks a week ahead, so cache the whole visible month instead of a fixed
+        // 23-day window around today.
+        if let start = cal.date(byAdding: .day, value: -7, to: monthStart),
+           let nextMonthStart = cal.date(byAdding: .month, value: 1, to: monthStart),
+           let end = cal.date(byAdding: .day, value: 7, to: nextMonthStart) {
             let rangeEvents = await calendarService.events(from: start, to: end, calendars: calendarIDs)
             var map: [String: [NSColor]] = [:]
             var eventMap: [String: [EventModel]] = [:]

@@ -222,4 +222,21 @@ extension Defaults.Keys {
         "didMigrateAntigravityApprovalDefaultV2",
         default: false
     )
+
+    // MARK: Samsung Galaxy Buds (Budsy integration)
+    static let enableGalaxyBudsIntegration = Key<Bool>(
+        "enableGalaxyBudsIntegration",
+        default: true
+    )
+    static let budsAutoConnect = Key<Bool>("budsAutoConnect", default: true)
+    static let budsShowConnectNotification = Key<Bool>(
+        "budsShowConnectNotification",
+        default: true
+    )
+    static let budsSavedAddress = Key<String?>("budsSavedAddress", default: nil)
+    static let budsSavedModelRaw = Key<String?>("budsSavedModelRaw", default: nil)
+    static let budsCustomEqBands = Key<[Int]>(
+        "budsCustomEqBands",
+        default: Array(repeating: 0, count: 9)
+    )
 }

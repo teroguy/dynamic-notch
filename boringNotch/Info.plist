@@ -9,6 +9,8 @@
 	</dict>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Used to adjust per-application audio volume in the notch mixer.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Used to connect to Samsung Galaxy Buds for battery status, ANC, and equalizer controls.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Used to show local weather in the notch</string>
 	<key>NSLocationUsageDescription</key>

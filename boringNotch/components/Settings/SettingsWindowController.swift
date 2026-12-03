@@ -13,6 +13,13 @@ import Sparkle
 class SettingsWindowController: NSWindowController {
     static let shared = SettingsWindowController()
     private var updaterController: SPUStandardUpdaterController?
+    private var pendingTab: String?
+
+    func consumePendingTab() -> String? {
+        let tab = pendingTab
+        pendingTab = nil
+        return tab
+    }
     
     private init() {
         let window = NSWindow(
@@ -66,7 +73,11 @@ class SettingsWindowController: NSWindowController {
         window.delegate = self
     }
     
-    func showWindow() {
+    func showWindow(tab: String? = nil) {
+        if let tab {
+            pendingTab = tab
+            NotificationCenter.default.post(name: Notification.Name("OpenSettingsTab"), object: tab)
+        }
         // Set app to regular mode first
         NSApp.setActivationPolicy(.regular)
         

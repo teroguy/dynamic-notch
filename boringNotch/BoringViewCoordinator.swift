@@ -18,6 +18,7 @@ enum SneakContentType {
     case battery
     case download
     case agent
+    case buds
 }
 
 struct sneakPeek {

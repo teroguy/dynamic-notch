@@ -17,6 +17,20 @@
 		MSBF000000000000000A1003 /* MouseSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = MSFR000000000000000A1003 /* MouseSettingsView.swift */; };
 		BNMB00D2111567CF794C92AB /* AudioOutputDeviceManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNMR008EC1CD03771A4571BE /* AudioOutputDeviceManager.swift */; };
 		BNMB01054B037C041F42FEA8 /* AppVolumeMixerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNMR010E4CF51F5AE44FB0A3 /* AppVolumeMixerManager.swift */; };
+		B1DB000000000000000000A1 /* BudsManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D5000000000000000000A1 /* BudsManager.swift */; };
+		B1DB000000000000000000A2 /* BudsDiagnosticsLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D5000000000000000000A2 /* BudsDiagnosticsLog.swift */; };
+		B1DB000000000000000000A3 /* CRC16.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D5000000000000000000A3 /* CRC16.swift */; };
+		B1DB000000000000000000A4 /* BudsMessageId.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D5000000000000000000A4 /* BudsMessageId.swift */; };
+		B1DB000000000000000000A5 /* SppMessage.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D5000000000000000000A5 /* SppMessage.swift */; };
+		B1DB000000000000000000A6 /* BudsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D5000000000000000000A6 /* BudsModel.swift */; };
+		B1DB000000000000000000A7 /* BudsStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D5000000000000000000A7 /* BudsStatus.swift */; };
+		B1DB000000000000000000A8 /* NoiseControlMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D5000000000000000000A8 /* NoiseControlMode.swift */; };
+		B1DB000000000000000000A9 /* EqualizerPreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D5000000000000000000A9 /* EqualizerPreset.swift */; };
+		B1DB000000000000000000AA /* TouchControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D5000000000000000000AA /* TouchControls.swift */; };
+		B1DB000000000000000000AB /* BudsComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D5000000000000000000AB /* BudsComponents.swift */; };
+		B1DB000000000000000000AC /* BudsControlCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D5000000000000000000AC /* BudsControlCardView.swift */; };
+		B1DB000000000000000000AE /* BudsClosedWingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D5000000000000000000AE /* BudsClosedWingView.swift */; };
+		B1DB000000000000000000AF /* BudsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1D5000000000000000000AF /* BudsSettingsView.swift */; };
 		A1B2C3D4E5F60718293A4B5D /* ProcessVolumeTapEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5C /* ProcessVolumeTapEngine.swift */; };
 		A1B2C3D4E5F60718293A4B5F /* CoreAudioHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5E /* CoreAudioHelpers.swift */; };
 		BNBF007284A1E0BECF4A69B0 /* AgentModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNFR000B70586AA1C1419899 /* AgentModels.swift */; };
@@ -210,6 +224,20 @@
 		MSFR000000000000000A1003 /* MouseSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MouseSettingsView.swift; sourceTree = "<group>"; };
 		BNMR008EC1CD03771A4571BE /* AudioOutputDeviceManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioOutputDeviceManager.swift; sourceTree = "<group>"; };
 		BNMR010E4CF51F5AE44FB0A3 /* AppVolumeMixerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppVolumeMixerManager.swift; sourceTree = "<group>"; };
+		B1D5000000000000000000A1 /* BudsManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BudsManager.swift"; sourceTree = "<group>"; };
+		B1D5000000000000000000A2 /* BudsDiagnosticsLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BudsDiagnosticsLog.swift"; sourceTree = "<group>"; };
+		B1D5000000000000000000A3 /* CRC16.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Protocol/CRC16.swift"; sourceTree = "<group>"; };
+		B1D5000000000000000000A4 /* BudsMessageId.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Protocol/BudsMessageId.swift"; sourceTree = "<group>"; };
+		B1D5000000000000000000A5 /* SppMessage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Protocol/SppMessage.swift"; sourceTree = "<group>"; };
+		B1D5000000000000000000A6 /* BudsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Models/BudsModel.swift"; sourceTree = "<group>"; };
+		B1D5000000000000000000A7 /* BudsStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Models/BudsStatus.swift"; sourceTree = "<group>"; };
+		B1D5000000000000000000A8 /* NoiseControlMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Models/NoiseControlMode.swift"; sourceTree = "<group>"; };
+		B1D5000000000000000000A9 /* EqualizerPreset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Models/EqualizerPreset.swift"; sourceTree = "<group>"; };
+		B1D5000000000000000000AA /* TouchControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Models/TouchControls.swift"; sourceTree = "<group>"; };
+		B1D5000000000000000000AB /* BudsComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/BudsComponents.swift"; sourceTree = "<group>"; };
+		B1D5000000000000000000AC /* BudsControlCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/BudsControlCardView.swift"; sourceTree = "<group>"; };
+		B1D5000000000000000000AE /* BudsClosedWingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/BudsClosedWingView.swift"; sourceTree = "<group>"; };
+		B1D5000000000000000000AF /* BudsSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Views/BudsSettingsView.swift"; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B5C /* ProcessVolumeTapEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreAudioTap/ProcessVolumeTapEngine.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B5E /* CoreAudioHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreAudioHelpers.swift; sourceTree = "<group>"; };
 		BNFR000B70586AA1C1419899 /* AgentModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentModels.swift; sourceTree = "<group>"; };
@@ -580,6 +608,27 @@
 			path = components;
 			sourceTree = "<group>";
 		};
+		B1D6000000000000000000A0 /* Buds */ = {
+			isa = PBXGroup;
+			children = (
+				B1D5000000000000000000A1 /* BudsManager.swift */,
+				B1D5000000000000000000A2 /* BudsDiagnosticsLog.swift */,
+				B1D5000000000000000000A3 /* CRC16.swift */,
+				B1D5000000000000000000A4 /* BudsMessageId.swift */,
+				B1D5000000000000000000A5 /* SppMessage.swift */,
+				B1D5000000000000000000A6 /* BudsModel.swift */,
+				B1D5000000000000000000A7 /* BudsStatus.swift */,
+				B1D5000000000000000000A8 /* NoiseControlMode.swift */,
+				B1D5000000000000000000A9 /* EqualizerPreset.swift */,
+				B1D5000000000000000000AA /* TouchControls.swift */,
+				B1D5000000000000000000AB /* BudsComponents.swift */,
+				B1D5000000000000000000AC /* BudsControlCardView.swift */,
+				B1D5000000000000000000AE /* BudsClosedWingView.swift */,
+				B1D5000000000000000000AF /* BudsSettingsView.swift */,
+			);
+			path = Buds;
+			sourceTree = "<group>";
+		};
 		147163B52C5D804B0068B555 /* managers */ = {
 			isa = PBXGroup;
 			children = (
@@ -651,6 +700,7 @@
 				14D570C72C5F38760011E668 /* models */,
 				14D570BA2C5E98E30011E668 /* enums */,
 				14D570B72C5E98960011E668 /* animations */,
+				B1D6000000000000000000A0 /* Buds */,
 				147163B52C5D804B0068B555 /* managers */,
 				1153BD8E2D986B1F00979FB0 /* MediaControllers */,
 				B15063502C63D3F600EBB0E3 /* extensions */,
@@ -991,6 +1041,20 @@
 				YMBF000000000000000A1000 /* YandexMusicService.swift in Sources */,
 				BNMB00D2111567CF794C92AB /* AudioOutputDeviceManager.swift in Sources */,
 				BNMB01054B037C041F42FEA8 /* AppVolumeMixerManager.swift in Sources */,
+				B1DB000000000000000000A1 /* BudsManager.swift in Sources */,
+				B1DB000000000000000000A2 /* BudsDiagnosticsLog.swift in Sources */,
+				B1DB000000000000000000A3 /* CRC16.swift in Sources */,
+				B1DB000000000000000000A4 /* BudsMessageId.swift in Sources */,
+				B1DB000000000000000000A5 /* SppMessage.swift in Sources */,
+				B1DB000000000000000000A6 /* BudsModel.swift in Sources */,
+				B1DB000000000000000000A7 /* BudsStatus.swift in Sources */,
+				B1DB000000000000000000A8 /* NoiseControlMode.swift in Sources */,
+				B1DB000000000000000000A9 /* EqualizerPreset.swift in Sources */,
+				B1DB000000000000000000AA /* TouchControls.swift in Sources */,
+				B1DB000000000000000000AB /* BudsComponents.swift in Sources */,
+				B1DB000000000000000000AC /* BudsControlCardView.swift in Sources */,
+				B1DB000000000000000000AE /* BudsClosedWingView.swift in Sources */,
+				B1DB000000000000000000AF /* BudsSettingsView.swift in Sources */,
 				A1B2C3D4E5F60718293A4B5D /* ProcessVolumeTapEngine.swift in Sources */,
 				A1B2C3D4E5F60718293A4B5F /* CoreAudioHelpers.swift in Sources */,
 				BNBF007284A1E0BECF4A69B0 /* AgentModels.swift in Sources */,

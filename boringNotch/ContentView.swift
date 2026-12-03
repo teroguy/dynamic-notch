@@ -129,10 +129,20 @@ struct ContentView: View {
     private var computedChinWidth: CGFloat {
         var chinWidth: CGFloat = vm.closedNotchSize.width
 
-        if coordinator.expandingView.type == .battery && coordinator.expandingView.show
+        // Urgent agent approvals beat the passive Buds connect banner.
+        if vm.notchState == .closed && Defaults[.agentLiveActivityEnabled]
+            && agentManager.latestPendingSession != nil && !vm.hideOnClosed
+        {
+            chinWidth += NotchClosedGeometry.wingsContribution(for: vm.effectiveClosedNotchHeight)
+        } else if coordinator.expandingView.type == .battery && coordinator.expandingView.show
             && vm.notchState == .closed && Defaults[.showPowerStatusNotifications]
         {
             chinWidth = 640
+        } else if coordinator.expandingView.type == .buds && coordinator.expandingView.show
+            && vm.notchState == .closed && Defaults[.budsShowConnectNotification]
+            && !vm.hideOnClosed
+        {
+            chinWidth = 560
         } else if (!coordinator.expandingView.show || coordinator.expandingView.type == .music)
             && vm.notchState == .closed && (musicManager.isPlaying || !musicManager.isPlayerIdle)
             && coordinator.musicLiveActivityEnabled && !vm.hideOnClosed
@@ -243,11 +253,29 @@ struct ContentView: View {
                             }
                         }
                     }
-                    .onChange(of: coordinator.view(for: vm.screenUUID)) { _, _ in
+                    .onChange(of: coordinator.view(for: vm.screenUUID)) { _, newView in
+                        if newView != .home {
+                            BudsManager.shared.stopTransientModes()
+                        }
                         if vm.notchState == .open {
                             withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
                                 vm.notchSize = vm.currentOpenNotchSize
                             }
+                        }
+                    }
+                    .onReceive(BudsManager.shared.$isConnected) { _ in
+                        if vm.notchState == .open,
+                           coordinator.view(for: vm.screenUUID) == .home {
+                            withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
+                                vm.notchSize = vm.currentOpenNotchSize
+                            }
+                        }
+                    }
+                    .onChange(of: vm.isCameraExpanded) { _, _ in
+                        guard vm.notchState == .open,
+                              coordinator.view(for: vm.screenUUID) == .home else { return }
+                        withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
+                            vm.notchSize = vm.currentOpenNotchSize
                         }
                     }
                     .onReceive(AgentManager.shared.$sessions) { _ in
@@ -306,6 +334,9 @@ struct ContentView: View {
                     .onChange(of: vm.notchState) { _, newState in
                         notchCloseSettleTask?.cancel()
                         if newState == .closed {
+                            // Never leave earbuds ringing or fit-testing after the notch
+                            // is dismissed.
+                            BudsManager.shared.stopTransientModes()
                             // The open tab's scale/opacity transition still runs for a
                             // moment. Delay the chin banner until it is gone.
                             isNotchClosing = true
@@ -439,7 +470,13 @@ struct ContentView: View {
                     .padding(.top, 40)
                     Spacer()
                 } else {
-                    if coordinator.expandingView.type == .battery && coordinator.expandingView.show
+                    // Urgent agent approvals always win over passive banners.
+                    if vm.notchState == .closed && Defaults[.agentLiveActivityEnabled]
+                        && agentManager.latestPendingSession != nil && !vm.hideOnClosed
+                    {
+                        AgentLiveActivityView()
+                            .frame(alignment: .center)
+                    } else if coordinator.expandingView.type == .battery && coordinator.expandingView.show
                         && vm.notchState == .closed && Defaults[.showPowerStatusNotifications]
                     {
                         HStack(spacing: 0) {
@@ -466,6 +503,11 @@ struct ContentView: View {
                             .frame(width: 76, alignment: .trailing)
                         }
                         .frame(height: vm.effectiveClosedNotchHeight, alignment: .center)
+                      } else if coordinator.expandingView.type == .buds
+                          && coordinator.expandingView.show && vm.notchState == .closed
+                          && Defaults[.budsShowConnectNotification] && !vm.hideOnClosed
+                      {
+                          BudsClosedWingView()
                       } else if coordinator.sneakPeek.show && Defaults[.inlineHUD] && (coordinator.sneakPeek.type != .music) && (coordinator.sneakPeek.type != .battery) && vm.notchState == .closed {
                           InlineHUD(type: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, hoverAnimation: $isHovering, gestureProgress: $gestureProgress)
                               .transition(.opacity)

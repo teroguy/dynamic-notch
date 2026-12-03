@@ -45,428 +45,541 @@ struct NotchNookPlayerView: View {
         isYandexPlaying ? yandexService.isShuffled : musicManager.isShuffled
     }
 
+    @ObservedObject var budsManager = BudsManager.shared
+
+    private var isCompactPlayer: Bool { vm.showsBudsInHome }
+
     var body: some View {
         VStack(spacing: 10) {
-            // Top Section: Artwork + Track Info + Menu
-            HStack(spacing: 12) {
-                // Album Artwork with Native Source App Icon Badge
-                ZStack(alignment: .bottomTrailing) {
-                    Image(nsImage: musicManager.albumArt)
-                        .resizable()
-                        .aspectRatio(1, contentMode: .fit)
-                        .matchedGeometryEffect(id: "albumArt", in: albumArtNamespace)
-                        .frame(width: 52, height: 52)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .shadow(color: Color.black.opacity(0.3), radius: 4, y: 2)
-
-                    if let bundleID = musicManager.bundleIdentifier, !bundleID.isEmpty {
-                        AppIcon(for: bundleID)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: 18, height: 18)
-                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .stroke(Color.black.opacity(0.4), lineWidth: 0.8)
-                            )
-                            .shadow(color: Color.black.opacity(0.35), radius: 2, y: 1)
-                            .offset(x: 4, y: 4)
+            HStack(alignment: .center, spacing: isCompactPlayer ? 10 : 12) {
+                VStack(spacing: 10) {
+                    playerHeader
+                    if let banner = yandexService.statusBanner {
+                        yandexStatusBanner(banner)
                     }
+                    isolatedProgressSlider
+                    playerControlsRow
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                // Track Title & Artist with Source App Indicator
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(musicManager.songTitle.isEmpty ? String(localized: "Not Playing") : musicManager.songTitle)
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-
-                    HStack(spacing: 5) {
-                        Text(musicManager.artistName.isEmpty ? String(localized: "Choose a track to play") : musicManager.artistName)
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
-                            .foregroundColor(.gray)
-                            .lineLimit(1)
-
-                        if let bundleID = musicManager.bundleIdentifier, !bundleID.isEmpty {
-                            Text("•")
-                                .font(.system(size: 10))
-                                .foregroundColor(.gray.opacity(0.5))
-
-                            HStack(spacing: 3) {
-                                AppIcon(for: bundleID)
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fit)
-                                    .frame(width: 11, height: 11)
-                                    .clipShape(RoundedRectangle(cornerRadius: 2.5, style: .continuous))
-
-                                Text(appDisplayName(for: bundleID))
-                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                    .foregroundColor(.gray.opacity(0.85))
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                }
-
-                Spacer(minLength: 0)
-
-                // Menu Button (•••) without arrow indicator
-                Menu {
-                    Button(String(localized: "Open Music App")) {
-                        musicManager.openMusicApp()
-                    }
-                    Button(String(localized: "Copy Track Title")) {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(musicManager.songTitle, forType: .string)
-                    }
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(Color.white.opacity(0.08))
-                            .frame(width: 28, height: 28)
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(.white.opacity(0.85))
-                    }
-                    .contentShape(Circle())
-                }
-                .menuIndicator(.hidden)
-                .menuStyle(BorderlessButtonMenuStyle())
-            }
-            .padding(.horizontal, 4)
-
-            if let banner = yandexService.statusBanner {
-                HStack(spacing: 6) {
-                    Text(banner)
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .foregroundColor(.white)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(Color.white.opacity(0.14)))
-                .transition(.opacity.combined(with: .scale(scale: 0.95)))
-            }
-
-            // Timeline Progress Slider with Real-time Animation Clock
-            TimelineView(.animation(minimumInterval: musicManager.isPlaying ? 0.1 : 1.0)) { timeline in
-                MusicSliderView(
-                    sliderValue: $sliderValue,
-                    duration: $musicManager.songDuration,
-                    lastDragged: $lastDragged,
-                    color: musicManager.avgColor,
-                    dragging: $dragging,
-                    currentDate: timeline.date,
-                    timestampDate: musicManager.timestampDate,
-                    elapsedTime: musicManager.elapsedTime,
-                    playbackRate: musicManager.playbackRate,
-                    isPlaying: musicManager.isPlaying,
-                    onValueChange: { newValue in
-                        MusicManager.shared.seek(to: newValue)
-                    }
-                )
-            }
-            .padding(.horizontal, 4)
-            .onAppear {
-                sliderValue = MusicManager.shared.estimatedPlaybackPosition()
-            }
-
-            // Controls Row (Queue, Shuffle, Backward, Play/Pause, Forward, Output Device Drawer Button)
-            HStack(spacing: 0) {
-                // Secondary Controls: Queue & Shuffle
-                HStack(spacing: 10) {
-                    Button(action: {
-                        if isYandexPlaying {
-                            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
-                                if vm.isPlayerDrawerOpen && selectedDrawerTab == .queue {
-                                    vm.isPlayerDrawerOpen = false
-                                } else {
-                                    vm.activePlayerDrawerTab = .queue
-                                    vm.isPlayerDrawerOpen = true
-                                    Task { await yandexService.syncState() }
-                                }
-                            }
-                        } else {
-                            musicManager.openMusicApp()
-                        }
-                    }) {
-                        ZStack {
-                            if vm.isPlayerDrawerOpen && selectedDrawerTab == .queue {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(Color.white.opacity(0.18))
-                                    .frame(width: 30, height: 30)
-                            }
-                            Image(systemName: "list.bullet")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor((vm.isPlayerDrawerOpen && selectedDrawerTab == .queue) ? .white : .gray)
-                                .frame(width: 30, height: 30)
-                        }
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                    .help("Очередь воспроизведения")
-
-                    Button(action: {
-                        if isYandexPlaying {
-                            yandexService.toggleShuffle()
-                        } else {
-                            musicManager.toggleShuffle()
-                        }
-                    }) {
-                        Image(systemName: "shuffle")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(isShuffledActive ? .effectiveAccent : .gray)
-                            .frame(width: 30, height: 30)
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                    .help("Шаффл")
-                }
-
-                Spacer(minLength: 12)
-
-                // Primary Playback Controls: Previous, Play/Pause, Next
-                HStack(spacing: 14) {
-                    Button(action: {
-                        musicManager.previousTrack()
-                    }) {
-                        ZStack {
-                            Circle()
-                                .fill(Color.white.opacity(0.08))
-                                .frame(width: 32, height: 32)
-                            Image(systemName: "backward.fill")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(.white)
-                        }
-                        .contentShape(Circle())
-                    }
-                    .buttonStyle(PlainButtonStyle())
-
-                    Button(action: {
-                        musicManager.togglePlay()
-                    }) {
-                        ZStack {
-                            Circle()
-                                .fill(Color.white.opacity(0.14))
-                                .frame(width: 42, height: 42)
-                            Image(systemName: musicManager.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 17, weight: .bold))
-                                .foregroundColor(.white)
-                        }
-                        .contentShape(Circle())
-                    }
-                    .buttonStyle(PlainButtonStyle())
-
-                    Button(action: {
-                        musicManager.nextTrack()
-                    }) {
-                        ZStack {
-                            Circle()
-                                .fill(Color.white.opacity(0.08))
-                                .frame(width: 32, height: 32)
-                            Image(systemName: "forward.fill")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(.white)
-                        }
-                        .contentShape(Circle())
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                }
-
-                Spacer(minLength: 12)
-
-                // Secondary Controls: Like, Add to Playlist & Audio Output Switcher
-                HStack(spacing: 8) {
-                    // Like Button (Heart)
-                    if isYandexPlaying || musicManager.canFavoriteTrack {
-                        Button(action: {
-                            if isYandexPlaying {
-                                yandexService.toggleLike()
-                            } else {
-                                musicManager.toggleFavoriteTrack()
-                            }
-                        }) {
-                            Image(systemName: isLiked ? "heart.fill" : "heart")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(isLiked ? .pink : .gray)
-                                .frame(width: 30, height: 30)
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                        .help(isLiked ? "Убрать из Мне нравится" : "Добавить в Мне нравится")
-                    }
-
-                    // Add to Playlist Menu Button (+) for Yandex Music
-                    if isYandexPlaying {
-                        Menu {
-                            if yandexService.playlists.isEmpty {
-                                Button("Обновить список плейлистов...") {
-                                    Task { await yandexService.fetchPlaylists() }
-                                }
-                            } else {
-                                Section("Добавить трек в плейлист") {
-                                    ForEach(yandexService.playlists) { pl in
-                                        Button("\(pl.title) (\(pl.trackCount))") {
-                                            yandexService.addCurrentTrackToPlaylist(pl)
-                                        }
-                                    }
-                                }
-                                Divider()
-                                Button("Обновить плейлисты") {
-                                    Task { await yandexService.fetchPlaylists() }
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(.gray)
-                                .frame(width: 30, height: 30)
-                                .contentShape(Rectangle())
-                        }
-                        .menuIndicator(.hidden)
-                        .menuStyle(BorderlessButtonMenuStyle())
-                        .help("Добавить в плейлист")
-                    }
-
-                    // Audio Output / Device Switcher Button (Laptop icon)
-                    Button(action: {
-                        withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
-                            if vm.isPlayerDrawerOpen && selectedDrawerTab != .queue {
-                                vm.isPlayerDrawerOpen = false
-                            } else {
-                                if selectedDrawerTab == .queue {
-                                    vm.activePlayerDrawerTab = .output
-                                }
-                                vm.isPlayerDrawerOpen = true
-                                AudioOutputDeviceManager.shared.refreshDevices()
-                                AppVolumeMixerManager.shared.refreshApps(retryPermission: true)
-                            }
-                        }
-                    }) {
-                        ZStack {
-                            if vm.isPlayerDrawerOpen && selectedDrawerTab != .queue {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(Color.white.opacity(0.18))
-                                    .frame(width: 30, height: 30)
-                            }
-                            Image(systemName: "laptopcomputer")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor((vm.isPlayerDrawerOpen && selectedDrawerTab != .queue) ? .white : .gray)
-                                .frame(width: 30, height: 30)
-                        }
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                    .help("Audio output & app volume mixer")
-                }
-            }
-            .padding(.horizontal, 6)
-
-            // Expandable Drawer (Queue, Output Devices & App Volume Mixer)
-            if vm.isPlayerDrawerOpen {
-                VStack(spacing: 8) {
+                if vm.showsBudsInHome {
+                    // A bare Rectangle with only a width is vertically flexible
+                    // and would stretch the whole notch to the window height.
                     Rectangle()
                         .fill(Color.white.opacity(0.08))
-                        .frame(height: 1)
-                        .padding(.vertical, 2)
+                        .frame(width: 1, height: 104)
 
-                    // Segmented Picker Header [ Queue | Output | Apps ]
-                    HStack {
-                        HStack(spacing: 2) {
-                            if isYandexPlaying {
-                                Button(action: {
-                                    withAnimation(.smooth(duration: 0.2)) {
-                                        vm.activePlayerDrawerTab = .queue
-                                        Task { await yandexService.syncState() }
-                                    }
-                                }) {
-                                    Text("Очередь")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(selectedDrawerTab == .queue ? .white : .gray)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 3)
-                                        .background(
-                                            Capsule().fill(selectedDrawerTab == .queue ? Color.white.opacity(0.2) : Color.clear)
-                                        )
-                                }
-                                .buttonStyle(PlainButtonStyle())
-                            }
-
-                            Button(action: {
-                                withAnimation(.smooth(duration: 0.2)) {
-                                    vm.activePlayerDrawerTab = .output
-                                    AudioOutputDeviceManager.shared.refreshDevices()
-                                }
-                            }) {
-                                Text(String(localized: "Output"))
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(selectedDrawerTab == .output ? .white : .gray)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        Capsule().fill(selectedDrawerTab == .output ? Color.white.opacity(0.2) : Color.clear)
-                                    )
-                            }
-                            .buttonStyle(PlainButtonStyle())
-
-                            Button(action: {
-                                withAnimation(.smooth(duration: 0.2)) {
-                                    vm.activePlayerDrawerTab = .apps
-                                    AppVolumeMixerManager.shared.refreshApps(retryPermission: true)
-                                }
-                            }) {
-                                Text(String(localized: "Apps"))
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(selectedDrawerTab == .apps ? .white : .gray)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        Capsule().fill(selectedDrawerTab == .apps ? Color.white.opacity(0.2) : Color.clear)
-                                    )
-                            }
-                            .buttonStyle(PlainButtonStyle())
-                        }
-                        .padding(2)
-                        .background(Capsule().fill(Color.white.opacity(0.08)))
-
-                        Spacer()
-
-                        if selectedDrawerTab == .apps {
-                            Button(action: {
-                                AppVolumeMixerManager.shared.resetAll()
-                            }) {
-                                Text(String(localized: "Reset"))
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(.gray)
-                            }
-                            .buttonStyle(PlainButtonStyle())
-                        } else if selectedDrawerTab == .queue {
-                            Button(action: {
-                                Task { await yandexService.syncState() }
-                            }) {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(.gray)
-                            }
-                            .buttonStyle(PlainButtonStyle())
-                        }
-                    }
-                    .padding(.horizontal, 4)
-
-                    // Drawer Content
-                    if selectedDrawerTab == .queue {
-                        yandexQueueListView
-                    } else if selectedDrawerTab == .output {
-                        outputDevicesListView
-                    } else {
-                        appsVolumeListView
-                    }
+                    BudsControlCardView()
+                        .frame(width: 118)
                 }
-                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            if vm.isPlayerDrawerOpen {
+                playerDrawer
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, isCompactPlayer ? 6 : 14)
         .padding(.top, 4)
         .padding(.bottom, 6)
     }
 
+    // MARK: - Player header
+
+    private var playerHeader: some View {
+        HStack(spacing: isCompactPlayer ? 10 : 12) {
+            ZStack(alignment: .bottomTrailing) {
+                Image(nsImage: musicManager.albumArt)
+                    .resizable()
+                    .aspectRatio(1, contentMode: .fit)
+                    .matchedGeometryEffect(id: "albumArt", in: albumArtNamespace)
+                    .frame(
+                        width: isCompactPlayer ? 46 : 52,
+                        height: isCompactPlayer ? 46 : 52
+                    )
+                    .clipShape(
+                        RoundedRectangle(
+                            cornerRadius: isCompactPlayer ? 10 : 12,
+                            style: .continuous
+                        )
+                    )
+                    .shadow(color: Color.black.opacity(0.3), radius: 4, y: 2)
+
+                if let bundleID = musicManager.bundleIdentifier, !bundleID.isEmpty {
+                    AppIcon(for: bundleID)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(
+                            width: isCompactPlayer ? 15 : 18,
+                            height: isCompactPlayer ? 15 : 18
+                        )
+                        .clipShape(
+                            RoundedRectangle(
+                                cornerRadius: isCompactPlayer ? 4 : 5,
+                                style: .continuous
+                            )
+                        )
+                        .overlay(
+                            RoundedRectangle(
+                                cornerRadius: isCompactPlayer ? 4 : 5,
+                                style: .continuous
+                            )
+                            .stroke(Color.black.opacity(0.4), lineWidth: 0.8)
+                        )
+                        .shadow(color: Color.black.opacity(0.35), radius: 2, y: 1)
+                        .offset(x: isCompactPlayer ? 3 : 4, y: isCompactPlayer ? 3 : 4)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: isCompactPlayer ? 2 : 3) {
+                Text(
+                    musicManager.songTitle.isEmpty
+                        ? String(localized: "Not Playing")
+                        : musicManager.songTitle
+                )
+                .font(.system(
+                    size: isCompactPlayer ? 14 : 15,
+                    weight: .bold,
+                    design: .rounded
+                ))
+                .foregroundColor(.white)
+                .lineLimit(1)
+
+                HStack(spacing: 5) {
+                    Text(
+                        musicManager.artistName.isEmpty
+                            ? String(localized: "Choose a track to play")
+                            : musicManager.artistName
+                    )
+                    .font(.system(
+                        size: isCompactPlayer ? 11.5 : 12,
+                        weight: .medium,
+                        design: .rounded
+                    ))
+                    .foregroundColor(.gray)
+                    .lineLimit(1)
+
+                    if let bundleID = musicManager.bundleIdentifier, !bundleID.isEmpty {
+                        Text("•")
+                            .font(.system(size: 10))
+                            .foregroundColor(.gray.opacity(0.5))
+
+                        HStack(spacing: 3) {
+                            AppIcon(for: bundleID)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: 11, height: 11)
+                                .clipShape(
+                                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                )
+
+                            Text(appDisplayName(for: bundleID))
+                                .font(.system(
+                                    size: isCompactPlayer ? 9.5 : 10,
+                                    weight: .semibold,
+                                    design: .rounded
+                                ))
+                                .foregroundColor(.gray.opacity(0.85))
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            Menu {
+                Button(String(localized: "Open Music App")) {
+                    musicManager.openMusicApp()
+                }
+                Button(String(localized: "Copy Track Title")) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(musicManager.songTitle, forType: .string)
+                }
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(Color.white.opacity(0.08))
+                        .frame(
+                            width: isCompactPlayer ? 26 : 28,
+                            height: isCompactPlayer ? 26 : 28
+                        )
+                    Image(systemName: "ellipsis")
+                        .font(.system(
+                            size: isCompactPlayer ? 13 : 15,
+                            weight: .bold
+                        ))
+                        .foregroundColor(.white.opacity(0.85))
+                }
+                .contentShape(Circle())
+            }
+            .menuIndicator(.hidden)
+            .menuStyle(BorderlessButtonMenuStyle())
+        }
+        .padding(.horizontal, isCompactPlayer ? 2 : 4)
+    }
+
+    private func yandexStatusBanner(_ banner: String) -> some View {
+        HStack(spacing: 6) {
+            Text(banner)
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .foregroundColor(.white)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(Color.white.opacity(0.14)))
+        .transition(.opacity.combined(with: .scale(scale: 0.95)))
+    }
+
+    /// The 10 Hz timeline lives in its own view so it only re-renders the slider,
+    /// never the sibling Buds card or the controls row.
+    private var isolatedProgressSlider: some View {
+        TimelineView(.animation(minimumInterval: musicManager.isPlaying ? 0.1 : 1.0)) { timeline in
+            MusicSliderView(
+                sliderValue: $sliderValue,
+                duration: $musicManager.songDuration,
+                lastDragged: $lastDragged,
+                color: musicManager.avgColor,
+                dragging: $dragging,
+                currentDate: timeline.date,
+                timestampDate: musicManager.timestampDate,
+                elapsedTime: musicManager.elapsedTime,
+                playbackRate: musicManager.playbackRate,
+                isPlaying: musicManager.isPlaying,
+                onValueChange: { newValue in
+                    MusicManager.shared.seek(to: newValue)
+                }
+            )
+        }
+        .padding(.horizontal, isCompactPlayer ? 2 : 4)
+        .onAppear {
+            sliderValue = MusicManager.shared.estimatedPlaybackPosition()
+        }
+    }
+
+    // MARK: - Controls
+
+    private var playerControlsRow: some View {
+        HStack(spacing: 0) {
+            queueAndShuffleControls
+            Spacer(minLength: isCompactPlayer ? 6 : 12)
+            transportControls
+            Spacer(minLength: isCompactPlayer ? 6 : 12)
+            utilityControls
+        }
+        .padding(.horizontal, isCompactPlayer ? 2 : 6)
+    }
+
+    private var queueAndShuffleControls: some View {
+        HStack(spacing: isCompactPlayer ? 5 : 10) {
+            Button(action: toggleQueueDrawer) {
+                ZStack {
+                    if vm.isPlayerDrawerOpen && selectedDrawerTab == .queue {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.white.opacity(0.18))
+                            .frame(
+                                width: isCompactPlayer ? 28 : 30,
+                                height: isCompactPlayer ? 28 : 30
+                            )
+                    }
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(
+                            (vm.isPlayerDrawerOpen && selectedDrawerTab == .queue) ? .white : .gray
+                        )
+                        .frame(
+                            width: isCompactPlayer ? 28 : 30,
+                            height: isCompactPlayer ? 28 : 30
+                        )
+                }
+            }
+            .buttonStyle(PlainButtonStyle())
+            .help("Очередь воспроизведения")
+
+            Button(action: toggleShuffle) {
+                Image(systemName: "shuffle")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(isShuffledActive ? .effectiveAccent : .gray)
+                    .frame(
+                        width: isCompactPlayer ? 28 : 30,
+                        height: isCompactPlayer ? 28 : 30
+                    )
+            }
+            .buttonStyle(PlainButtonStyle())
+            .help("Шаффл")
+        }
+    }
+
+    private var transportControls: some View {
+        HStack(spacing: isCompactPlayer ? 8 : 14) {
+            Button(action: { musicManager.previousTrack() }) {
+                ZStack {
+                    Circle()
+                        .fill(Color.white.opacity(0.08))
+                        .frame(width: 32, height: 32)
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.white)
+                }
+                .contentShape(Circle())
+            }
+            .buttonStyle(PlainButtonStyle())
+
+            Button(action: { musicManager.togglePlay() }) {
+                ZStack {
+                    Circle()
+                        .fill(Color.white.opacity(0.14))
+                        .frame(
+                            width: isCompactPlayer ? 40 : 42,
+                            height: isCompactPlayer ? 40 : 42
+                        )
+                    Image(systemName: musicManager.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(
+                            size: isCompactPlayer ? 16.5 : 17,
+                            weight: .bold
+                        ))
+                        .foregroundColor(.white)
+                }
+                .contentShape(Circle())
+            }
+            .buttonStyle(PlainButtonStyle())
+
+            Button(action: { musicManager.nextTrack() }) {
+                ZStack {
+                    Circle()
+                        .fill(Color.white.opacity(0.08))
+                        .frame(width: 32, height: 32)
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.white)
+                }
+                .contentShape(Circle())
+            }
+            .buttonStyle(PlainButtonStyle())
+        }
+    }
+
+    private var utilityControls: some View {
+        HStack(spacing: isCompactPlayer ? 5 : 8) {
+            if isYandexPlaying || musicManager.canFavoriteTrack {
+                Button(action: toggleLike) {
+                    Image(systemName: isLiked ? "heart.fill" : "heart")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(isLiked ? .pink : .gray)
+                        .frame(
+                            width: isCompactPlayer ? 28 : 30,
+                            height: isCompactPlayer ? 28 : 30
+                        )
+                }
+                .buttonStyle(PlainButtonStyle())
+                .help(isLiked ? "Убрать из Мне нравится" : "Добавить в Мне нравится")
+            }
+
+            if isYandexPlaying {
+                playlistMenu
+            }
+
+            outputDrawerButton
+        }
+    }
+
+    private var playlistMenu: some View {
+        Menu {
+            if yandexService.playlists.isEmpty {
+                Button("Обновить список плейлистов...") {
+                    Task { await yandexService.fetchPlaylists() }
+                }
+            } else {
+                Section("Добавить трек в плейлист") {
+                    ForEach(yandexService.playlists) { playlist in
+                        Button("\(playlist.title) (\(playlist.trackCount))") {
+                            yandexService.addCurrentTrackToPlaylist(playlist)
+                        }
+                    }
+                }
+                Divider()
+                Button("Обновить плейлисты") {
+                    Task { await yandexService.fetchPlaylists() }
+                }
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.gray)
+                .frame(
+                    width: isCompactPlayer ? 28 : 30,
+                    height: isCompactPlayer ? 28 : 30
+                )
+                .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(BorderlessButtonMenuStyle())
+        .help("Добавить в плейлист")
+    }
+
+    private var outputDrawerButton: some View {
+        Button(action: toggleOutputDrawer) {
+            ZStack {
+                if vm.isPlayerDrawerOpen && selectedDrawerTab != .queue {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.white.opacity(0.18))
+                        .frame(
+                            width: isCompactPlayer ? 28 : 30,
+                            height: isCompactPlayer ? 28 : 30
+                        )
+                }
+                Image(systemName: "laptopcomputer")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(
+                        (vm.isPlayerDrawerOpen && selectedDrawerTab != .queue) ? .white : .gray
+                    )
+                    .frame(
+                        width: isCompactPlayer ? 28 : 30,
+                        height: isCompactPlayer ? 28 : 30
+                    )
+            }
+        }
+        .buttonStyle(PlainButtonStyle())
+        .help("Audio output & app volume mixer")
+    }
+
+    private func toggleQueueDrawer() {
+        if isYandexPlaying {
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+                if vm.isPlayerDrawerOpen && selectedDrawerTab == .queue {
+                    vm.isPlayerDrawerOpen = false
+                } else {
+                    vm.activePlayerDrawerTab = .queue
+                    vm.isPlayerDrawerOpen = true
+                    Task { await yandexService.syncState() }
+                }
+            }
+        } else {
+            musicManager.openMusicApp()
+        }
+    }
+
+    private func toggleShuffle() {
+        if isYandexPlaying {
+            yandexService.toggleShuffle()
+        } else {
+            musicManager.toggleShuffle()
+        }
+    }
+
+    private func toggleLike() {
+        if isYandexPlaying {
+            yandexService.toggleLike()
+        } else {
+            musicManager.toggleFavoriteTrack()
+        }
+    }
+
+    private func toggleOutputDrawer() {
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+            if vm.isPlayerDrawerOpen && selectedDrawerTab != .queue {
+                vm.isPlayerDrawerOpen = false
+            } else {
+                if selectedDrawerTab == .queue {
+                    vm.activePlayerDrawerTab = .output
+                }
+                vm.isPlayerDrawerOpen = true
+                AudioOutputDeviceManager.shared.refreshDevices()
+                AppVolumeMixerManager.shared.refreshApps(retryPermission: true)
+            }
+        }
+    }
+
+    // MARK: - Drawer
+
+    private var playerDrawer: some View {
+        VStack(spacing: 8) {
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 1)
+                .padding(.vertical, 2)
+
+            drawerTabBar
+
+            if selectedDrawerTab == .queue {
+                yandexQueueListView
+            } else if selectedDrawerTab == .output {
+                outputDevicesListView
+            } else {
+                appsVolumeListView
+            }
+        }
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    private var drawerTabBar: some View {
+        HStack {
+            HStack(spacing: 2) {
+                if isYandexPlaying {
+                    drawerTabButton("Очередь", tab: .queue) {
+                        Task { await yandexService.syncState() }
+                    }
+                }
+                drawerTabButton(String(localized: "Output"), tab: .output) {
+                    AudioOutputDeviceManager.shared.refreshDevices()
+                }
+                drawerTabButton(String(localized: "Apps"), tab: .apps) {
+                    AppVolumeMixerManager.shared.refreshApps(retryPermission: true)
+                }
+            }
+            .padding(2)
+            .background(Capsule().fill(Color.white.opacity(0.08)))
+
+            Spacer()
+
+            if selectedDrawerTab == .apps {
+                Button(action: {
+                    AppVolumeMixerManager.shared.resetAll()
+                }) {
+                    Text(String(localized: "Reset"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.gray)
+                }
+                .buttonStyle(PlainButtonStyle())
+            } else if selectedDrawerTab == .queue {
+                Button(action: {
+                    Task { await yandexService.syncState() }
+                }) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.gray)
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func drawerTabButton(
+        _ title: String,
+        tab: PlayerDrawerTab,
+        onSelect: @escaping () -> Void
+    ) -> some View {
+        Button(action: {
+            withAnimation(.smooth(duration: 0.2)) {
+                vm.activePlayerDrawerTab = tab
+                onSelect()
+            }
+        }) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(selectedDrawerTab == tab ? .white : .gray)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule().fill(
+                        selectedDrawerTab == tab ? Color.white.opacity(0.2) : Color.clear
+                    )
+                )
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
     // Yandex Music Queue Drawer List
     private var yandexQueueListView: some View {
         let items = yandexService.queue
@@ -602,6 +715,15 @@ struct NotchNookPlayerView: View {
                     .lineLimit(1)
 
                 Spacer()
+
+                if BudsModel.detect(from: device.name) != nil, budsManager.isConnected {
+                    HStack(spacing: 4) {
+                        Text("L \(budsManager.status.batteryLeft)%")
+                        Text("R \(budsManager.status.batteryRight)%")
+                    }
+                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                    .foregroundColor(.gray)
+                }
 
                 if device.isDefault {
                     Image(systemName: "checkmark")

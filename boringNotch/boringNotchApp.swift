@@ -74,6 +74,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowScreenDidChangeObservers: [ObjectIdentifier: Any] = [:]
     private var sigtermSource: DispatchSourceSignal?
     private var agentIntegrationObserver: AnyCancellable?
+    private var budsIntegrationObserver: AnyCancellable?
     private var deprecationStatusObserver: AnyCancellable?
     private var dragDetectors: [String: DragDetector] = [:] // UUID -> DragDetector
 
@@ -99,6 +100,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // could outlive the app and silence an application's audio.
         MainActor.assumeIsolated {
             AppVolumeMixerManager.shared.stopAll()
+            BudsManager.shared.shutdown()
         }
         AgentServer.shared.stop()
         MouseScrollService.shared.shutdown()
@@ -503,6 +505,25 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 }
         }
+
+        // Galaxy Buds: only prime Bluetooth when already authorized or a saved
+        // device exists, so users without Galaxy Buds never see a TCC prompt.
+        if Defaults[.enableGalaxyBudsIntegration] {
+            MainActor.assumeIsolated {
+                BudsManager.shared.startIfAuthorizedOrSaved()
+            }
+        }
+        budsIntegrationObserver = Defaults.publisher(.enableGalaxyBudsIntegration)
+            .dropFirst()
+            .sink { change in
+                Task { @MainActor in
+                    if change.newValue {
+                        BudsManager.shared.startIfAuthorizedOrSaved()
+                    } else {
+                        BudsManager.shared.shutdown()
+                    }
+                }
+            }
 
         // Mouse enhancements (smooth/linear scroll, acceleration off)
         MouseAccelerationService.shared.start()

@@ -266,12 +266,19 @@ class BoringViewModel: NSObject, ObservableObject {
     /// `currentOpenNotchSize` can size the drawer to the list it actually shows.
     @Published var activePlayerDrawerTab: PlayerDrawerTab = .output
 
+    /// Galaxy Buds split is visible only while connected and not replaced by Mirror.
+    var showsBudsInHome: Bool {
+        Defaults[.enableGalaxyBudsIntegration]
+            && BudsManager.shared.isConnected
+            && !(Defaults[.showMirror] && WebcamManager.shared.cameraAvailable && isCameraExpanded)
+    }
+
     var currentOpenNotchSize: CGSize {
         let width: CGFloat
         let height: CGFloat
         switch coordinator.view(for: screenUUID) {
         case .home:
-            width = 520
+            width = showsBudsInHome ? 552 : 520
             if isPlayerDrawerOpen {
                 let count: Int
                 switch activePlayerDrawerTab {
@@ -283,9 +290,9 @@ class BoringViewModel: NSObject, ObservableObject {
                     count = YandexMusicService.shared.queue.count
                 }
                 let drawerHeight = 36 + min(CGFloat(max(count, 1)) * 36, 145)
-                height = 188 + CGFloat(drawerHeight)
+                height = 168 + drawerHeight
             } else {
-                height = 188
+                height = 168
             }
         case .calendar:
             width = 520

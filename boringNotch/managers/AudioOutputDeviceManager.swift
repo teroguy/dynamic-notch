@@ -8,6 +8,7 @@
 
 import AppKit
 import CoreAudio
+import Defaults
 import Foundation
 import SwiftUI
 
@@ -19,6 +20,9 @@ public struct AudioOutputDevice: Identifiable, Equatable {
 
     public var iconName: String {
         let lower = name.lowercased()
+        if BudsModel.detect(from: name) != nil {
+            return "airpodspro"
+        }
         if lower.contains("airpod") {
             return "headphones"
         }
@@ -53,8 +57,15 @@ public final class AudioOutputDeviceManager: ObservableObject {
     @Published public private(set) var devices: [AudioOutputDevice] = []
     @Published public private(set) var defaultDeviceID: AudioDeviceID = 0
 
+    private var hasCompletedInitialScan = false
+    private var lastNotifiedDefaultID: AudioDeviceID = 0
+    private var previousBudsDeviceNames: Set<String> = []
+
     private init() {
         refreshDevices()
+        lastNotifiedDefaultID = defaultDeviceID
+        previousBudsDeviceNames = Set(devices.filter { BudsModel.detect(from: $0.name) != nil }.map(\.name))
+        hasCompletedInitialScan = true
         setupListeners()
     }
 
@@ -126,6 +137,31 @@ public final class AudioOutputDeviceManager: ObservableObject {
         }
 
         self.devices = result
+
+        let currentBuds = result.filter { BudsModel.detect(from: $0.name) != nil }
+        let currentBudsNames = Set(currentBuds.map(\.name))
+
+        if hasCompletedInitialScan {
+            if Defaults[.enableGalaxyBudsIntegration] {
+                if defDevice != lastNotifiedDefaultID,
+                   let defaultBuds = currentBuds.first(where: { $0.id == defDevice }) {
+                    BudsManager.shared.handleAudioDeviceAppeared(
+                        deviceName: defaultBuds.name,
+                        isDefaultOutput: true
+                    )
+                } else {
+                    let newlyAppeared = currentBuds.filter { !previousBudsDeviceNames.contains($0.name) }
+                    if let appeared = newlyAppeared.first {
+                        BudsManager.shared.handleAudioDeviceAppeared(
+                            deviceName: appeared.name,
+                            isDefaultOutput: appeared.id == defDevice
+                        )
+                    }
+                }
+            }
+            lastNotifiedDefaultID = defDevice
+            previousBudsDeviceNames = currentBudsNames
+        }
     }
 
     public func setOutputDevice(_ device: AudioOutputDevice) {
@@ -140,6 +176,11 @@ public final class AudioOutputDeviceManager: ObservableObject {
         if status == noErr {
             self.defaultDeviceID = devID
             refreshDevices()
+            // Selecting Galaxy Buds as the output is an explicit connect intent.
+            if Defaults[.enableGalaxyBudsIntegration],
+               BudsModel.detect(from: device.name) != nil {
+                BudsManager.shared.connectFromAudioSelection(device.name)
+            }
         }
     }
 

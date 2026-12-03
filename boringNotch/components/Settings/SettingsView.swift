@@ -55,6 +55,9 @@ struct SettingsView: View {
                 NavigationLink(value: "Agents") {
                     Label(String(localized: "AI Agents"), systemImage: "sparkles")
                 }
+                NavigationLink(value: "Buds") {
+                    Label("Galaxy Buds", systemImage: "airpodspro")
+                }
                 NavigationLink(value: "Shortcuts") {
                     Label(String(localized: "Shortcuts"), systemImage: "keyboard")
                 }
@@ -90,6 +93,8 @@ struct SettingsView: View {
                     MouseSettingsView()
                 case "Agents":
                     AgentSettingsView()
+                case "Buds":
+                    BudsSettingsView()
                 case "Shortcuts":
                     Shortcuts()
                 case "Extensions":
@@ -128,6 +133,17 @@ struct SettingsView: View {
         .id(accentColorUpdateTrigger)
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("AccentColorChanged"))) { _ in
             accentColorUpdateTrigger = UUID()
+        }
+        .onAppear {
+            if let pending = SettingsWindowController.shared.consumePendingTab() {
+                selectedTab = pending
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("OpenSettingsTab"))) { notification in
+            if let tab = notification.object as? String {
+                selectedTab = tab
+                _ = SettingsWindowController.shared.consumePendingTab()
+            }
         }
     }
 }

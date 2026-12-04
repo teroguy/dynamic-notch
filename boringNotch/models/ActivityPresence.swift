@@ -49,9 +49,15 @@ final class MusicActivityPresence: ObservableObject {
 }
 
 /// Narrow projection of `AgentManager` used by `ContentView`'s closed-notch
-/// priority logic. Mirrors `AgentManager.updateCounts()` exactly, but is computed
-/// from the emitted `sessions` value (a `@Published` sink fires in `willSet`, so
-/// reading the manager's derived properties from inside the sink would be stale).
+/// priority logic.
+///
+/// This observes the manager's *aggregate* `@Published` counters rather than
+/// `$sessions`. `AgentSession` is a reference type, so an in-place
+/// `.running → .waitingForApproval` change never republished the sessions array
+/// and these flags froze (no chin banner, no wings, notch could auto-close during
+/// an outstanding approval). `updateCounts()` republishes the counters on every
+/// mutation, so the projection stays live. The pure derivation is in
+/// `AgentPresenceSnapshot` and covered by `BoringNotchCore` tests.
 @MainActor
 final class AgentPresence: ObservableObject {
     static let shared = AgentPresence()
@@ -64,35 +70,44 @@ final class AgentPresence: ObservableObject {
 
     private init() {
         let manager = AgentManager.shared
-        hasActiveSessions = manager.hasActiveSessions
-        hasPendingApproval = manager.latestPendingSession != nil
-        pendingApprovalCount = manager.pendingApprovalCount
+        let initial = AgentPresenceSnapshot(
+            activeCount: manager.activeSessionCount,
+            pendingCount: manager.pendingApprovalCount,
+            latestPendingExists: manager.latestPendingSession != nil
+        )
+        hasActiveSessions = initial.hasActiveSessions
+        hasPendingApproval = initial.hasPendingApproval
+        pendingApprovalCount = initial.pendingApprovalCount
 
-        manager.$sessions
-            .sink { [weak self] sessions in
-                let isPending: (AgentSession) -> Bool = {
-                    $0.status == .waitingForApproval || $0.status == .waitingForAnswer
-                }
-                let isActive: (AgentSession) -> Bool = {
-                    $0.status == .running || isPending($0)
-                }
-                let pendingCount = sessions.filter(isPending).count
-                let hasPending = sessions.contains(where: isPending)
-                let hasActive = sessions.contains(where: isActive)
-
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    if self.pendingApprovalCount != pendingCount {
-                        self.pendingApprovalCount = pendingCount
-                    }
-                    if self.hasPendingApproval != hasPending {
-                        self.hasPendingApproval = hasPending
-                    }
-                    if self.hasActiveSessions != hasActive {
-                        self.hasActiveSessions = hasActive
-                    }
-                }
+        Publishers.CombineLatest3(
+            manager.$activeSessionCount,
+            manager.$pendingApprovalCount,
+            manager.$latestPendingSession
+        )
+        .sink { [weak self] activeCount, pendingCount, latestPending in
+            let snapshot = AgentPresenceSnapshot(
+                activeCount: activeCount,
+                pendingCount: pendingCount,
+                latestPendingExists: latestPending != nil
+            )
+            MainActor.assumeIsolated {
+                self?.apply(snapshot)
             }
-            .store(in: &cancellables)
+        }
+        .store(in: &cancellables)
+    }
+
+    /// Writes only changed values so `ContentView` is not invalidated on every
+    /// duplicate emission (CombineLatest fires once per counter assignment).
+    private func apply(_ snapshot: AgentPresenceSnapshot) {
+        if hasActiveSessions != snapshot.hasActiveSessions {
+            hasActiveSessions = snapshot.hasActiveSessions
+        }
+        if hasPendingApproval != snapshot.hasPendingApproval {
+            hasPendingApproval = snapshot.hasPendingApproval
+        }
+        if pendingApprovalCount != snapshot.pendingApprovalCount {
+            pendingApprovalCount = snapshot.pendingApprovalCount
+        }
     }
 }

@@ -313,6 +313,14 @@ struct ContentView: View {
                            target != ownUUID {
                             return
                         }
+                        // A just-closed notch (`isNotchClosing`) or a pending hover
+                        // close (200 ms later) would immediately slam shut the notch
+                        // we are opening for this approval. Cancel both first.
+                        hoverTask?.cancel()
+                        hoverTask = nil
+                        notchCloseSettleTask?.cancel()
+                        notchCloseSettleTask = nil
+                        isNotchClosing = false
                         coordinator.setView(.agents, for: vm.screenUUID)
                         vm.noteAgentAutoOpen()
                         if vm.notchState == .closed {
@@ -415,7 +423,7 @@ struct ContentView: View {
                 // opens and until the close transition has settled.
                 if vm.notchState == .closed && !isNotchClosing
                     && Defaults[.agentLiveActivityEnabled]
-                    && agentPresence.hasActiveSessions
+                    && agentPresence.hasPendingApproval
                 {
                     AgentChinNotificationView(onWillInteract: {
                         hoverTask?.cancel()

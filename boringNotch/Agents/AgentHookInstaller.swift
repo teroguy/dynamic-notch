@@ -13,7 +13,7 @@ public final class AgentHookInstaller {
 
     /// Bumped whenever the generated bridge script changes. Existing installs are
     /// upgraded automatically instead of keeping a stale script forever.
-    public static let bridgeVersion = 4
+    public static let bridgeVersion = 5
     private static let bridgeVersionMarker = "# BORING_NOTCH_BRIDGE_VERSION="
 
     private let fileManager = FileManager.default
@@ -88,7 +88,10 @@ public final class AgentHookInstaller {
             return false
         }
 
-        return json["boring-notch"] != nil
+        // A bare `json["boring-notch"] != nil` reported "Connected" for a disabled
+        // (`"enabled": false`) or structurally broken entry, so `ensureInstalledIfNeeded()`
+        // never repaired it.
+        return AntigravityHooksConfig.isInstalled(in: json)
     }
 
     public var areHooksInstalled: Bool {
@@ -210,7 +213,7 @@ public final class AgentHookInstaller {
 
         let script = """
         #!/usr/bin/env python3
-        # BORING_NOTCH_BRIDGE_VERSION=4
+        # BORING_NOTCH_BRIDGE_VERSION=5
         # Boring Notch CLI Agent Bridge
         import os
         import sys
@@ -231,7 +234,10 @@ public final class AgentHookInstaller {
             "list_dir", "list_directory", "read_directory", "find_by_name", "find_files",
             "glob", "grep", "grep_search", "search_files", "search_web",
             "read_url_content", "read_terminal", "command_status",
+            "read_resource", "list_resources",
         }
+        # Antigravity's browser tools are read-only by prefix (`browser_get_*`).
+        READ_ONLY_PREFIXES = ("browser_get_", "browser_read_")
         AUTO_FLAGS = {
             "--dangerously-skip-permissions",
             "--yolo",
@@ -252,7 +258,7 @@ public final class AgentHookInstaller {
         def process_args(pid):
             try:
                 return subprocess.check_output(
-                    ["ps", "-p", str(pid), "-o", "args="], text=True
+                    ["ps", "-p", str(pid), "-o", "args="], text=True, timeout=1
                 ).strip()
             except Exception:
                 return ""
@@ -268,7 +274,7 @@ public final class AgentHookInstaller {
                     return True
                 try:
                     ppid_str = subprocess.check_output(
-                        ["ps", "-p", str(pid), "-o", "ppid="], text=True
+                        ["ps", "-p", str(pid), "-o", "ppid="], text=True, timeout=1
                     ).strip()
                     pid = int(ppid_str)
                 except Exception:
@@ -350,7 +356,11 @@ public final class AgentHookInstaller {
             tool_name = extract_tool_name(payload)
             tool_use_id = extract_tool_use_id(payload)
             is_question = tool_name in QUESTION_TOOLS
-            is_read_only = tool_name.lower() in READ_ONLY_TOOLS
+            lowered_tool_name = tool_name.lower()
+            is_read_only = (
+                lowered_tool_name in READ_ONLY_TOOLS
+                or lowered_tool_name.startswith(READ_ONLY_PREFIXES)
+            )
             permission_mode = payload.get("permission_mode")
             is_auto_skip = (
                 permission_mode in ("bypassPermissions", "dontAsk")
@@ -548,13 +558,17 @@ public final class AgentHookInstaller {
         try? fileManager.createDirectory(atPath: configDir, withIntermediateDirectories: true, attributes: nil)
 
         var rootConfig: [String: Any] = [:]
-        if fileManager.fileExists(atPath: antigravityHooksPath),
-           let existingData = try? Data(contentsOf: hooksURL),
-           let existingJson = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
-            rootConfig = existingJson
-
-            let backupPath = "\(antigravityHooksPath).backup"
-            try? existingData.write(to: URL(fileURLWithPath: backupPath))
+        if fileManager.fileExists(atPath: antigravityHooksPath) {
+            // Back up whatever is on disk — even unparseable JSON — before touching a
+            // user-owned global config. Valid JSON keeps every unrelated top-level key
+            // (e.g. `orca-status`); broken JSON is preserved in the `.backup` file.
+            if let existingData = try? Data(contentsOf: hooksURL) {
+                let backupPath = "\(antigravityHooksPath).backup"
+                try? existingData.write(to: URL(fileURLWithPath: backupPath))
+                if let existingJson = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
+                    rootConfig = existingJson
+                }
+            }
         }
 
         let hookCommand = "'\(bridgeScriptPath)' antigravity"

@@ -315,51 +315,24 @@ public final class AgentServer {
     }
 
     private func processMessage(_ json: [String: Any], clientFd: Int32) {
-        // Extract event metadata
-        let eventName = (json["_antigravity_event"] as? String)
-            ?? (json["hook_event_name"] as? String)
-            ?? (json["event"] as? [String: Any])?["type"] as? String
-            ?? "Unknown"
-
-        let sessionId = (json["session_id"] as? String)
-            ?? (json["conversationId"] as? String)
-            ?? (json["session_key"] as? String)
-            ?? (json["_session_key"] as? String)
-            ?? UUID().uuidString
-
-        let source = (json["_source"] as? String) ?? (json["source"] as? String) ?? "claude"
-
-        // Handle workspace path from Antigravity or standard cwd
-        let cwd: String
-        if let ws = (json["workspacePaths"] as? [String])?.first, !ws.isEmpty {
-            cwd = ws
-        } else {
-            cwd = (json["cwd"] as? String) ?? (json["working_directory"] as? String) ?? ""
-        }
-
-        // Handle toolCall from Antigravity or standard tool_name
-        let toolName: String?
-        let toolInput: [String: Any]?
-        if let toolCall = json["toolCall"] as? [String: Any] {
-            toolName = toolCall["name"] as? String
-            toolInput = toolCall["args"] as? [String: Any]
-        } else {
-            toolName = (json["tool_name"] as? String)
-            toolInput = (json["tool_input"] as? [String: Any])
-        }
-
-        let prompt = (json["prompt"] as? String)
-            ?? (json["lastUserInput"] as? String)
+        // Shared, unit-tested parser: unifies Antigravity (`toolCall`,
+        // `workspacePaths`, `conversationId`) and Claude Code field names.
+        let payload = AgentHookPayload(json: json)
+        let eventName = payload.eventName
+        let sessionId = payload.sessionId ?? UUID().uuidString
+        let source = payload.source
+        let cwd = payload.cwd
+        let toolName = payload.toolName
+        let toolInput = payload.toolInput
+        let prompt = payload.prompt
 
         let requireAntigravityApproval = Defaults[.antigravityRequireToolApproval]
         // The bridge computes `_is_blocking` from the exact hook contract and keeps its
         // socket open only when it expects a decision. Trust it when present so the
         // server and bridge can never disagree about whether a reply is coming.
-        let bridgeIsBlocking = json["_is_blocking"] as? Bool
+        let bridgeIsBlocking = payload.isBlocking
         let isQuestionTool = AgentPermissionRequest.questionToolNames.contains(toolName ?? "")
-        let isReadOnlyTool = AgentPermissionRequest.readOnlyToolNames.contains(
-            (toolName ?? "").lowercased()
-        )
+        let isReadOnlyTool = AgentToolCatalog.isReadOnly(toolName ?? "")
         var isPermissionRequest = bridgeIsBlocking
             ?? (eventName == "PermissionRequest" || eventName == "pre_approval_request"
                 || (source == "antigravity" && eventName == "PreToolUse" && requireAntigravityApproval))

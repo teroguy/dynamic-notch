@@ -56,6 +56,7 @@
 		F1A0C0DE000000000000D092 /* ShortcutsTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0C0DE000000000000D091 /* ShortcutsTab.swift */; };
 		F1A0C0DE000000000000E002 /* PlayerControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0C0DE000000000000E001 /* PlayerControls.swift */; };
 		BNBF007284A1E0BECF4A69B0 /* AgentModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNFR000B70586AA1C1419899 /* AgentModels.swift */; };
+		BNBF07A1C2D3E4F5678A1B2C /* AgentPresenceLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNFR07A1C2D3E4F5678A1B2C /* AgentPresenceLogic.swift */; };
 		BNBF01B385CDE6C827451C93 /* AgentServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNFR019C1959A6637B4E298F /* AgentServer.swift */; };
 		BNBF02EAA36AAD799F42938E /* AgentManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNFR025F30EC095C054D1CA9 /* AgentManager.swift */; };
 		BNBF033D54D293EB37477DA3 /* AgentHookInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = BNFR0325A38C614E304E0BB8 /* AgentHookInstaller.swift */; };
@@ -280,6 +281,7 @@
 		F1A0C0DE000000000000D091 /* ShortcutsTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tabs/ShortcutsTab.swift; sourceTree = "<group>"; };
 		F1A0C0DE000000000000E001 /* PlayerControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerControls.swift; sourceTree = "<group>"; };
 		BNFR000B70586AA1C1419899 /* AgentModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentModels.swift; sourceTree = "<group>"; };
+		BNFR07A1C2D3E4F5678A1B2C /* AgentPresenceLogic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentPresenceLogic.swift; sourceTree = "<group>"; };
 		BNFR019C1959A6637B4E298F /* AgentServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentServer.swift; sourceTree = "<group>"; };
 		BNFR025F30EC095C054D1CA9 /* AgentManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentManager.swift; sourceTree = "<group>"; };
 		BNFR0325A38C614E304E0BB8 /* AgentHookInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentHookInstaller.swift; sourceTree = "<group>"; };
@@ -482,6 +484,7 @@
 			isa = PBXGroup;
 			children = (
 				BNFR000B70586AA1C1419899 /* AgentModels.swift */,
+				BNFR07A1C2D3E4F5678A1B2C /* AgentPresenceLogic.swift */,
 				BNFR019C1959A6637B4E298F /* AgentServer.swift */,
 				BNFR025F30EC095C054D1CA9 /* AgentManager.swift */,
 				BNFR0325A38C614E304E0BB8 /* AgentHookInstaller.swift */,
@@ -1130,6 +1133,7 @@
 				F1A0C0DE000000000000D092 /* ShortcutsTab.swift in Sources */,
 				F1A0C0DE000000000000E002 /* PlayerControls.swift in Sources */,
 				BNBF007284A1E0BECF4A69B0 /* AgentModels.swift in Sources */,
+				BNBF07A1C2D3E4F5678A1B2C /* AgentPresenceLogic.swift in Sources */,
 				BNBF01B385CDE6C827451C93 /* AgentServer.swift in Sources */,
 				BNBF02EAA36AAD799F42938E /* AgentManager.swift in Sources */,
 				MSBF000000000000000A1000 /* ScrollWheelMath.swift in Sources */,

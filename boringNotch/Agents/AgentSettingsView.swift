@@ -142,6 +142,66 @@ public struct AgentSettingsView: View {
                                 .foregroundColor(.gray)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+
+                        HStack(spacing: 10) {
+                            Button(action: {
+                                guard antigravityRequireToolApproval else {
+                                    statusMessage = String(localized: "Turn on the approval switch to test Antigravity tool approvals.")
+                                    return
+                                }
+                                sendBridgeTest(
+                                    source: "antigravity",
+                                    event: "PreToolUse",
+                                    toolName: "run_command",
+                                    toolInput: ["CommandLine": "echo Boring Notch Antigravity approval test"]
+                                )
+                            }) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "checkmark.shield.fill")
+                                    Text("Antigravity approval test")
+                                }
+                                .font(.system(size: 11))
+                            }
+
+                            Button(action: {
+                                sendBridgeTest(
+                                    source: "antigravity",
+                                    event: "PreToolUse",
+                                    toolName: "ask_question",
+                                    toolInput: [
+                                        "questions": [
+                                            [
+                                                "header": "Проверка",
+                                                "question": "Ответьте из чёлки, чтобы проверить связь с Antigravity?",
+                                                "options": [
+                                                    ["label": "Да", "description": "Мост работает"],
+                                                    ["label": "Нет", "description": "Нужно проверить хуки"]
+                                                ],
+                                                "multiSelect": false
+                                            ]
+                                        ]
+                                    ]
+                                )
+                            }) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "play.fill")
+                                    Text("Antigravity question test")
+                                }
+                                .font(.system(size: 11))
+                            }
+                        }
+
+                        if !antigravityRequireToolApproval {
+                            HStack(alignment: .top, spacing: 6) {
+                                Image(systemName: "info.circle.fill")
+                                    .font(.system(size: 10))
+                                    .foregroundColor(.orange)
+                                Text("Tool approvals are off: the notch only shows live activity and ask_question prompts. Turn the switch on above to confirm commands and file edits.")
+                                    .font(.system(size: 9.5))
+                                    .foregroundColor(.orange.opacity(0.9))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }
                 }
                 .padding(14)
@@ -223,7 +283,7 @@ public struct AgentSettingsView: View {
                         Spacer()
 
                         Button(action: {
-                            sendBridgeTest(event: "PermissionRequest", toolName: "Bash", toolInput: [
+                            sendBridgeTest(source: "claude", event: "PermissionRequest", toolName: "Bash", toolInput: [
                                 "command": "echo Boring Notch approval test",
                                 "description": "Test approval round-trip"
                             ])
@@ -236,7 +296,7 @@ public struct AgentSettingsView: View {
                         }
 
                         Button(action: {
-                            sendBridgeTest(event: "PreToolUse", toolName: "AskUserQuestion", toolInput: [
+                            sendBridgeTest(source: "claude", event: "PreToolUse", toolName: "AskUserQuestion", toolInput: [
                                 "questions": [
                                     [
                                         "header": "Проверка",
@@ -334,7 +394,12 @@ public struct AgentSettingsView: View {
     /// Exercises the real socket round-trip through `boring-notch-bridge`, exactly as
     /// Claude Code would invoke it. This catches installation/version drift that an
     /// in-process dummy call would hide.
-    private func sendBridgeTest(event: String, toolName: String, toolInput: [String: Any]) {
+    private func sendBridgeTest(
+        source: String,
+        event: String,
+        toolName: String,
+        toolInput: [String: Any]
+    ) {
         let bridgePath = hookInstaller.bridgeScriptPath
         guard FileManager.default.fileExists(atPath: bridgePath) else {
             statusMessage = "Сначала установите хуки: \(bridgePath) не найден."
@@ -345,18 +410,31 @@ public struct AgentSettingsView: View {
             return
         }
 
-        let payload: [String: Any] = [
+        let sessionId = "notch-test-\(UUID().uuidString.prefix(6))"
+        let cwd = FileManager.default.currentDirectoryPath
+        var payload: [String: Any] = [
             "hook_event_name": event,
-            "session_id": "notch-test-\(UUID().uuidString.prefix(6))",
+            "session_id": sessionId,
             "tool_name": toolName,
             "tool_input": toolInput,
-            "cwd": FileManager.default.currentDirectoryPath
+            "cwd": cwd
         ]
+        if source == "antigravity" {
+            // Mirror the real Antigravity payload shape so the test exercises the
+            // same parser path (`toolCall`, `conversationId`, `workspacePaths`).
+            payload["conversationId"] = sessionId
+            payload["workspacePaths"] = [cwd]
+            payload["toolCall"] = ["name": toolName, "args": toolInput]
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["python3", bridgePath, "claude"]
+        // Antigravity's hook command passes the event as a second argument
+        // (`boring-notch-bridge antigravity PreToolUse`); Claude passes source only.
+        process.arguments = source == "antigravity"
+            ? ["python3", bridgePath, source, event]
+            : ["python3", bridgePath, source]
 
         let stdin = Pipe()
         let stdout = Pipe()

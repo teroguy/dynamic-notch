@@ -24668,6 +24668,70 @@
           }
         }
       }
+    },
+    "Antigravity approval test": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity approval test"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Тест аппрува Antigravity"
+          }
+        }
+      }
+    },
+    "Antigravity question test": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity question test"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Тест вопроса Antigravity"
+          }
+        }
+      }
+    },
+    "Tool approvals are off: the notch only shows live activity and ask_question prompts. Turn the switch on above to confirm commands and file edits.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tool approvals are off: the notch only shows live activity and ask_question prompts. Turn the switch on above to confirm commands and file edits."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подтверждение инструментов выключено: в чёлке отображаются только активность агента и вопросы ask_question. Включите переключатель выше, чтобы подтверждать команды и правки файлов."
+          }
+        }
+      }
+    },
+    "Turn on the approval switch to test Antigravity tool approvals.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn on the approval switch to test Antigravity tool approvals."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Включите переключатель подтверждения, чтобы протестировать аппрувы Antigravity."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

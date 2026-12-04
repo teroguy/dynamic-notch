@@ -19,7 +19,10 @@ public struct AgentLiveActivityView: View {
         if let session = agentManager.primaryActiveSession {
             // A child view observing the session directly is required: AgentManager
             // publishes nothing for idle -> completed/error transitions (counts unchanged).
+            // `.id` forces a clean re-init (pulse animation + observation) when the
+            // primary session switches from one session to another.
             AgentLiveActivityWings(session: session)
+                .id(session.id)
         }
     }
 }

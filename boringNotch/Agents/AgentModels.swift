@@ -74,14 +74,11 @@ public enum AgentType: String, Codable, CaseIterable, Identifiable {
 }
 
 // MARK: - Session Status
-public enum AgentSessionStatus: String, Codable, Equatable {
-    case running = "running"
-    case waitingForApproval = "waiting_approval"
-    case waitingForAnswer = "waiting_answer"
-    case idle = "idle"
-    case completed = "completed"
-    case error = "error"
+/// The enum itself lives in `AgentPresenceLogic.swift` (Foundation-only) so the
+/// presence projection can be unit-tested. Presentation helpers stay here.
+public typealias AgentSessionStatus = AgentPresenceStatus
 
+extension AgentPresenceStatus {
     public var displayLabel: String {
         switch self {
         case .running: return "В процессе"
@@ -169,17 +166,12 @@ public struct AgentQuestion: Identifiable, Codable {
 // MARK: - Permission Request Model
 public struct AgentPermissionRequest: Identifiable, Codable {
     /// Tool names used by the supported CLIs for interactive questions.
-    public static let questionToolNames: Set<String> = ["AskUserQuestion", "ask_question", "ask"]
+    public static let questionToolNames: Set<String> = AgentToolCatalog.questionNames
 
     /// Read-only tool names (lowercased). These must never block execution with an
     /// approval prompt: Antigravity IDE Turbo mode already allows them and the bridge
     /// cannot observe that mode. Mirrored in the generated `boring-notch-bridge`.
-    public static let readOnlyToolNames: Set<String> = [
-        "read_file", "read", "view_file", "view_file_outline", "view_code_item",
-        "list_dir", "list_directory", "read_directory", "find_by_name", "find_files",
-        "glob", "grep", "grep_search", "search_files", "search_web",
-        "read_url_content", "read_terminal", "command_status"
-    ]
+    public static let readOnlyToolNames: Set<String> = AgentToolCatalog.readOnlyNames
 
     public let id: String
     public let toolName: String

@@ -17,6 +17,7 @@ Linked production files:
 | `SnappyDecompressor.swift` | `boringNotch/managers/SnappyDecompressor.swift` |
 | `LRCParser.swift` | `boringNotch/managers/LRCParser.swift` |
 | `ScrollWheelMath.swift` | `boringNotch/Mouse/ScrollWheelMath.swift` |
+| `AgentPresenceLogic.swift` | `boringNotch/Agents/AgentPresenceLogic.swift` |
 
 Keep those production files platform-independent (no AppKit/SwiftUI types) and do not
 move them without updating the corresponding symlink.

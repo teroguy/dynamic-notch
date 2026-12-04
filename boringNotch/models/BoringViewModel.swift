@@ -9,9 +9,47 @@ import Combine
 import Defaults
 import SwiftUI
 
+/// Lock-protected holder for `NSEvent` monitors. `BoringViewModel` is `@MainActor`, and a
+/// nonisolated `deinit` cannot call an isolated teardown method. Keeping the monitor
+/// handles (and their removal) in this nonisolated box guarantees they are removed even
+/// when the view model is released without an explicit `destroy()`.
+private final class EventMonitorStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var globalMonitor: Any?
+    private var localMonitor: Any?
+
+    func set(global: Any?, local: Any?) {
+        lock.lock()
+        let previousGlobal = globalMonitor
+        let previousLocal = localMonitor
+        globalMonitor = global
+        localMonitor = local
+        lock.unlock()
+
+        // Remove the previous pair outside the lock; `removeMonitor` may call back.
+        if let previousGlobal { NSEvent.removeMonitor(previousGlobal) }
+        if let previousLocal { NSEvent.removeMonitor(previousLocal) }
+    }
+
+    func removeAll() {
+        lock.lock()
+        let global = globalMonitor
+        let local = localMonitor
+        globalMonitor = nil
+        localMonitor = nil
+        lock.unlock()
+
+        if let global { NSEvent.removeMonitor(global) }
+        if let local { NSEvent.removeMonitor(local) }
+    }
+
+    deinit { removeAll() }
+}
+
+@MainActor
 class BoringViewModel: NSObject, ObservableObject {
-    @ObservedObject var coordinator = BoringViewCoordinator.shared
-    @ObservedObject var detector = FullscreenMediaDetector.shared
+    let coordinator = BoringViewCoordinator.shared
+    let detector = FullscreenMediaDetector.shared
 
     let animationLibrary: BoringAnimations = .init()
     let animation: Animation?
@@ -32,7 +70,13 @@ class BoringViewModel: NSObject, ObservableObject {
     @Published var isHoveringCalendar: Bool = false
     @Published var isBatteryPopoverActive: Bool = false
 
-    @Published var screenUUID: String?
+    @Published var screenUUID: String? {
+        didSet { refreshHardwareNotchFlag() }
+    }
+
+    /// Cached from the screen's safe-area inset. Views must not query
+    /// `NSScreen.screen(withUUID:)` inside `body` on every evaluation.
+    @Published private(set) var hasHardwareNotch: Bool = false
 
     @Published var notchSize: CGSize = getClosedNotchSize()
     @Published var closedNotchSize: CGSize = getClosedNotchSize()
@@ -41,10 +85,6 @@ class BoringViewModel: NSObject, ObservableObject {
     @Published var isCameraExpanded: Bool = false
     @Published var isRequestingAuthorization: Bool = false
     
-    deinit {
-        destroy()
-    }
-
     func destroy() {
         stopClickOutsideMonitoring()
         cancellables.forEach { $0.cancel() }
@@ -59,13 +99,15 @@ class BoringViewModel: NSObject, ObservableObject {
         self.screenUUID = screenUUID
         notchSize = getClosedNotchSize(screenUUID: screenUUID)
         closedNotchSize = notchSize
+        refreshHardwareNotchFlag()
 
         Publishers.CombineLatest3($dropZoneTargeting, $dragDetectorTargeting, $generalDropTargeting)
             .map { shelf, drag, general in
                 shelf || drag || general
             }
-            .assign(to: \.anyDropZoneTargeting, on: self)
-            .store(in: &cancellables)
+            // `assign(to: &$publisher)` holds only the published property strongly, not
+            // `self`; `.assign(to:on:self)` would create an unbreakable retain cycle.
+            .assign(to: &$anyDropZoneTargeting)
         
         setupDetectorObserver()
     }
@@ -101,6 +143,11 @@ class BoringViewModel: NSObject, ObservableObject {
                 }
             }
             .store(in: &cancellables)
+    }
+
+    private func refreshHardwareNotchFlag() {
+        let screen = screenUUID.flatMap { NSScreen.screen(withUUID: $0) }
+        hasHardwareNotch = (screen?.safeAreaInsets.top ?? 0) > 0
     }
 
     // Computed property for effective notch height
@@ -168,8 +215,8 @@ class BoringViewModel: NSObject, ObservableObject {
         case .notDetermined:
             isRequestingAuthorization = true
             webcamManager.checkAndRequestVideoAuthorization()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                self.isRequestingAuthorization = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.isRequestingAuthorization = false
             }
 
         default:
@@ -177,8 +224,13 @@ class BoringViewModel: NSObject, ObservableObject {
         }
     }
     
-    private var clickOutsideMonitor: Any?
-    private var localClickOutsideMonitor: Any?
+    private let eventMonitorStore = EventMonitorStore()
+
+    deinit {
+        // Nonisolated; the store is lock-protected and must remove both monitors even if
+        // `destroy()`/`stopClickOutsideMonitoring()` was never called.
+        eventMonitorStore.removeAll()
+    }
 
     /// Timestamp of the last automatic `.agents` open caused by an approval/question.
     /// Clicks in the IDE/terminal that happen at that exact moment must not dismiss
@@ -198,7 +250,7 @@ class BoringViewModel: NSObject, ObservableObject {
     func startClickOutsideMonitoring() {
         stopClickOutsideMonitoring()
 
-        clickOutsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+        let globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             guard let self = self else { return }
             Task { @MainActor in
                 guard self.notchState == .open,
@@ -212,7 +264,7 @@ class BoringViewModel: NSObject, ObservableObject {
             }
         }
 
-        localClickOutsideMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+        let localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self = self else { return event }
             if self.notchState == .open && !self.isBatteryPopoverActive
                 && !SharingStateManager.shared.preventNotchClose
@@ -223,17 +275,12 @@ class BoringViewModel: NSObject, ObservableObject {
             }
             return event
         }
+
+        eventMonitorStore.set(global: globalMonitor, local: localMonitor)
     }
 
     func stopClickOutsideMonitoring() {
-        if let monitor = clickOutsideMonitor {
-            NSEvent.removeMonitor(monitor)
-            clickOutsideMonitor = nil
-        }
-        if let monitor = localClickOutsideMonitor {
-            NSEvent.removeMonitor(monitor)
-            localClickOutsideMonitor = nil
-        }
+        eventMonitorStore.removeAll()
     }
 
     func isMouseHovering(position: NSPoint = NSEvent.mouseLocation) -> Bool {

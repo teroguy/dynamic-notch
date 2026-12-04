@@ -9,6 +9,29 @@ import AppKit
 import Defaults
 import SwiftUI
 
+/// Formatters are expensive to build and were recreated inside SwiftUI computed
+/// properties on every body evaluation.
+private enum CalendarFormatters {
+    static let headerDay: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEE, d MMM"
+        return f
+    }()
+
+    static let key: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    static let title: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEE, MMM d"
+        return f
+    }()
+}
+
 // MARK: - Day Cell for Month Grid
 struct MonthGridDay: Identifiable, Equatable {
     let id: String
@@ -185,11 +208,24 @@ struct MonthCalendarGridView: View {
 struct AgendaColumnView: View {
     @Binding var selectedDate: Date
     @ObservedObject var calendarManager = CalendarManager.shared
+    @Default(.hideCompletedReminders) private var hideCompletedReminders
+    @Default(.hideAllDayEvents) private var hideAllDayEvents
+
+    /// Applies the Calendar settings to the agenda lists.
+    private func visibleEvents(_ events: [EventModel]) -> [EventModel] {
+        events.filter { event in
+            if case .reminder(let completed) = event.type, completed, hideCompletedReminders {
+                return false
+            }
+            if event.isAllDay && hideAllDayEvents {
+                return false
+            }
+            return true
+        }
+    }
 
     private var headerDateString: String {
-        let weekdayFormatter = DateFormatter()
-        weekdayFormatter.dateFormat = "EEE, d MMM"
-        return weekdayFormatter.string(from: selectedDate).uppercased()
+        CalendarFormatters.headerDay.string(from: selectedDate).uppercased()
     }
 
     private var emptyTitle: String {
@@ -206,14 +242,11 @@ struct AgendaColumnView: View {
         let start = cal.startOfDay(for: selectedDate)
         var groups: [(date: Date, header: String, events: [EventModel])] = []
 
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-
-        let titleFormatter = DateFormatter()
-        titleFormatter.dateFormat = "EEE, MMM d"
+        let formatter = CalendarFormatters.key
+        let titleFormatter = CalendarFormatters.title
 
         // Day 0 (selected date)
-        let day0Events = calendarManager.events
+        let day0Events = visibleEvents(calendarManager.events)
         if !day0Events.isEmpty {
             groups.append((date: start, header: "", events: day0Events))
         }
@@ -222,7 +255,7 @@ struct AgendaColumnView: View {
         for i in 1...6 {
             if let nextDate = cal.date(byAdding: .day, value: i, to: start) {
                 let key = formatter.string(from: nextDate)
-                let dayEvents = calendarManager.eventsByDateString[key] ?? []
+                let dayEvents = visibleEvents(calendarManager.eventsByDateString[key] ?? [])
                 if !dayEvents.isEmpty {
                     groups.append((date: nextDate, header: titleFormatter.string(from: nextDate).uppercased(), events: dayEvents))
                 }
@@ -404,46 +437,5 @@ public struct CalendarFullView: View {
                 selectedDate = Date.now
             }
         }
-    }
-}
-
-// Compact embedding in Home View (next to Music Player)
-struct CalendarView: View {
-    @ObservedObject private var coordinator = BoringViewCoordinator.shared
-    @EnvironmentObject var vm: BoringViewModel
-    @State private var today = Date.now
-
-    var body: some View {
-        Button(action: {
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) {
-                coordinator.setView(.calendar, for: vm.screenUUID)
-            }
-        }) {
-            AgendaColumnView(selectedDate: $today)
-        }
-        .buttonStyle(PlainButtonStyle())
-    }
-}
-
-// Legacy EventListView kept for compatibility
-struct EventListView: View {
-    let events: [EventModel]
-
-    static func filteredEvents(events: [EventModel]) -> [EventModel] {
-        events.filter { event in
-            if event.type.isReminder {
-                if case .reminder(let completed) = event.type {
-                    return !completed || !Defaults[.hideCompletedReminders]
-                }
-            }
-            if event.isAllDay && Defaults[.hideAllDayEvents] {
-                return false
-            }
-            return true
-        }
-    }
-
-    var body: some View {
-        EmptyView()
     }
 }

@@ -190,6 +190,9 @@ struct BudsAmbientVolumeBar: View {
                         .onChanged { value in
                             let fraction = max(0, min(1, value.location.x / max(width, 1)))
                             let volume = Int(round(fraction * CGFloat(maxVolume)))
+                            // The drag reports every pixel; only send when the rounded
+                            // value actually changes.
+                            guard volume != manager.status.ambientSoundVolume else { return }
                             manager.setAmbientVolume(volume)
                         }
                 )

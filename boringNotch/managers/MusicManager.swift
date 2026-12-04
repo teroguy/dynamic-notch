@@ -9,11 +9,12 @@ import Combine
 import Defaults
 import SwiftUI
 
-let defaultImage: NSImage = .init(
+let defaultImage: NSImage = NSImage(
     systemSymbolName: "heart.fill",
     accessibilityDescription: "Album Art"
-)!
+) ?? NSImage()
 
+@MainActor
 class MusicManager: ObservableObject {
     // MARK: - Properties
     static let shared = MusicManager()
@@ -49,9 +50,15 @@ class MusicManager: ObservableObject {
     @Published var repeatMode: RepeatMode = .off
     @Published var volume: Double = 0.5
     @Published var volumeControlSupported: Bool = true
-    @ObservedObject var coordinator = BoringViewCoordinator.shared
+    /// Global UI coordinator. Referenced directly: this manager does not observe it,
+    /// and a property wrapper must not be used to fake actor isolation.
+    let coordinator = BoringViewCoordinator.shared
     @Published var usingAppIconForArtwork: Bool = false
     @Published var currentLyrics: String = ""
+    private var lyricsTask: Task<Void, Never>?
+    /// Incremented for every lyrics lookup so a slow response for an old track can
+    /// never overwrite the lyrics of the track now playing.
+    private var lyricsRequestID = 0
     @Published var isFetchingLyrics: Bool = false
     @Published var syncedLyrics: [(time: Double, text: String)] = []
     @Published var canFavoriteTrack: Bool = false
@@ -68,13 +75,12 @@ class MusicManager: ObservableObject {
     @Published var isFlipping: Bool = false
     private var flipWorkItem: DispatchWorkItem?
 
-    @Published var isTransitioning: Bool = false
-    private var transitionWorkItem: DispatchWorkItem?
-
     // MARK: - Initialization
     init() {
-        // Listen for changes to the default controller preference
+        // Listen for changes to the default controller preference. The notification
+        // may be posted from any thread; hop to main before touching controller state.
         NotificationCenter.default.publisher(for: Notification.Name.mediaControllerChanged)
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.setActiveControllerBasedOnPreference()
             }
@@ -98,15 +104,24 @@ class MusicManager: ObservableObject {
     }
 
     deinit {
-        destroy()
+        // `deinit` is nonisolated, so it cannot call the `@MainActor` `destroy()`.
+        // Perform the same idempotent teardown directly on the stored handles; at this
+        // point the instance is unreachable, so accessing them is safe.
+        debounceIdleTask?.cancel()
+        lyricsTask?.cancel()
+        cancellables.removeAll()
+        controllerCancellables.removeAll()
+        flipWorkItem?.cancel()
+        activeController = nil
     }
     
     public func destroy() {
         debounceIdleTask?.cancel()
+        lyricsTask?.cancel()
+        lyricsTask = nil
         cancellables.removeAll()
         controllerCancellables.removeAll()
         flipWorkItem?.cancel()
-        transitionWorkItem?.cancel()
 
         // Release active controller
         activeController = nil
@@ -115,8 +130,9 @@ class MusicManager: ObservableObject {
     // MARK: - Setup Methods
     private func createController(for type: MediaControllerType) -> (any MediaControllerProtocol)? {
         // Cleanup previous controller
-        if activeController != nil {
+        if let previous = activeController {
             controllerCancellables.removeAll()
+            (previous as? YouTubeMusicController)?.destroy()
             activeController = nil
         }
 
@@ -184,7 +200,6 @@ class MusicManager: ObservableObject {
     }
 
     // MARK: - Update Methods
-    @MainActor
     private func updateFromPlaybackState(_ state: PlaybackState) {
         // Check for playback state changes (playing/paused)
         if state.isPlaying != self.isPlaying {
@@ -207,15 +222,20 @@ class MusicManager: ObservableObject {
 
         // Check for artwork changes
         let artworkChanged = state.artwork != nil && state.artwork != self.artworkData
-        let hasContentChange = titleChanged || artistChanged || albumChanged || artworkChanged || bundleChanged
+        let metadataChanged = titleChanged || artistChanged || albumChanged || bundleChanged
+        let hasContentChange = metadataChanged || artworkChanged
 
         // Handle artwork and visual transitions for changed content
         if hasContentChange {
-            self.triggerFlipAnimation()
+            // Artwork typically arrives in a second update after the track metadata.
+            // Flipping/sneaking again then used to animate the same track twice.
+            if metadataChanged {
+                self.triggerFlipAnimation()
+            }
 
             if artworkChanged, let artwork = state.artwork {
                 self.updateArtwork(artwork)
-            } else if state.artwork == nil {
+            } else if metadataChanged, state.artwork == nil {
                 // Try to use app icon if no artwork but track changed
                 if let appIconImage = AppIconAsNSImage(for: state.bundleIdentifier) {
                     self.usingAppIconForArtwork = true
@@ -232,13 +252,15 @@ class MusicManager: ObservableObject {
                 self.lastArtworkBundleIdentifier = state.bundleIdentifier
             }
 
-            // Only update sneak peek if there's actual content and something changed
-            if !state.title.isEmpty && !state.artist.isEmpty && state.isPlaying {
-                self.updateSneakPeek()
-            }
+            if metadataChanged {
+                // Only update sneak peek if there's actual content and something changed
+                if !state.title.isEmpty && !state.artist.isEmpty && state.isPlaying {
+                    self.updateSneakPeek()
+                }
 
-            // Fetch lyrics on content change
-            self.fetchLyricsIfAvailable(bundleIdentifier: state.bundleIdentifier, title: state.title, artist: state.artist)
+                // Fetch lyrics on content change
+                self.fetchLyricsIfAvailable(bundleIdentifier: state.bundleIdentifier, title: state.title, artist: state.artist)
+            }
         }
 
         let timeChanged = state.currentTime != self.elapsedTime
@@ -317,33 +339,6 @@ class MusicManager: ObservableObject {
         setFavorite(!isFavoriteTrack)
     }
 
-    @MainActor
-    private func toggleAppleMusicFavorite() async {
-        let runningApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music")
-        guard !runningApps.isEmpty else { return }
-
-        let script = """
-        tell application \"Music\"
-            if it is running then
-                try
-                    set loved of current track to (not loved of current track)
-                    return loved of current track
-                on error
-                    return false
-                end try
-            else
-                return false
-            end if
-        end tell
-        """
-
-        if let result = try? await AppleScriptHelper.execute(script) {
-            let loved = result.booleanValue
-            self.isFavoriteTrack = loved
-            self.forceUpdate()
-        }
-    }
-
     func setFavorite(_ favorite: Bool) {
         guard canFavoriteTrack else { return }
         guard let controller = activeController else { return }
@@ -362,8 +357,14 @@ class MusicManager: ObservableObject {
 
     // MARK: - Lyrics
     private func fetchLyricsIfAvailable(bundleIdentifier: String?, title: String, artist: String) {
+        lyricsRequestID &+= 1
+        let requestID = lyricsRequestID
+        lyricsTask?.cancel()
+        lyricsTask = nil
+
         guard Defaults[.enableLyrics], !title.isEmpty else {
             DispatchQueue.main.async {
+                guard requestID == self.lyricsRequestID else { return }
                 self.isFetchingLyrics = false
                 self.currentLyrics = ""
             }
@@ -372,13 +373,15 @@ class MusicManager: ObservableObject {
 
         // Prefer native Apple Music lyrics when available
         if let bundleIdentifier = bundleIdentifier, bundleIdentifier.contains("com.apple.Music") {
-            Task { @MainActor in
+            lyricsTask = Task { @MainActor [weak self] in
+                guard let self else { return }
                 let runningApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music")
                 guard !runningApps.isEmpty else {
-                    await self.fetchLyricsFromWeb(title: title, artist: artist)
+                    await self.fetchLyricsFromWeb(title: title, artist: artist, requestID: requestID)
                     return
                 }
 
+                guard requestID == self.lyricsRequestID, !Task.isCancelled else { return }
                 self.isFetchingLyrics = true
                 self.currentLyrics = ""
                 do {
@@ -405,6 +408,7 @@ class MusicManager: ObservableObject {
                     end tell
                     """
                     if let result = try await AppleScriptHelper.execute(script), let lyricsString = result.stringValue, !lyricsString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        guard requestID == self.lyricsRequestID, !Task.isCancelled else { return }
                         self.currentLyrics = lyricsString.trimmingCharacters(in: .whitespacesAndNewlines)
                         self.isFetchingLyrics = false
                         self.syncedLyrics = []
@@ -413,13 +417,15 @@ class MusicManager: ObservableObject {
                 } catch {
                     // fall through to web lookup
                 }
-                await self.fetchLyricsFromWeb(title: title, artist: artist)
+                guard requestID == self.lyricsRequestID, !Task.isCancelled else { return }
+                await self.fetchLyricsFromWeb(title: title, artist: artist, requestID: requestID)
             }
         } else {
-            Task { @MainActor in
+            lyricsTask = Task { @MainActor [weak self] in
+                guard let self, requestID == self.lyricsRequestID else { return }
                 self.isFetchingLyrics = true
                 self.currentLyrics = ""
-                await self.fetchLyricsFromWeb(title: title, artist: artist)
+                await self.fetchLyricsFromWeb(title: title, artist: artist, requestID: requestID)
             }
         }
     }
@@ -430,8 +436,7 @@ class MusicManager: ObservableObject {
             .replacingOccurrences(of: "\u{FFFD}", with: "")
     }
 
-    @MainActor
-    private func fetchLyricsFromWeb(title: String, artist: String) async {
+    private func fetchLyricsFromWeb(title: String, artist: String, requestID: Int) async {
         let cleanTitle = normalizedQuery(title)
         let cleanArtist = normalizedQuery(artist)
         guard let encodedTitle = cleanTitle.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
@@ -450,6 +455,7 @@ class MusicManager: ObservableObject {
         }
         do {
             let (data, response) = try await URLSession.shared.data(from: url)
+            guard requestID == lyricsRequestID, !Task.isCancelled else { return }
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 self.currentLyrics = ""
                 self.isFetchingLyrics = false
@@ -464,7 +470,7 @@ class MusicManager: ObservableObject {
                 self.currentLyrics = resolved
                 self.isFetchingLyrics = false
                 if !synced.isEmpty {
-                    self.syncedLyrics = self.parseLRC(synced)
+                    self.syncedLyrics = LRCParser.parse(synced)
                 } else {
                     self.syncedLyrics = []
                 }
@@ -474,6 +480,7 @@ class MusicManager: ObservableObject {
                 self.syncedLyrics = []
             }
         } catch {
+            guard requestID == lyricsRequestID else { return }
             self.currentLyrics = ""
             self.isFetchingLyrics = false
             self.syncedLyrics = []
@@ -481,33 +488,6 @@ class MusicManager: ObservableObject {
     }
 
     // MARK: - Synced lyrics helpers
-    private func parseLRC(_ lrc: String) -> [(time: Double, text: String)] {
-        var result: [(Double, String)] = []
-        lrc.split(separator: "\n").forEach { lineSub in
-            let line = String(lineSub)
-            // Match [mm:ss.xx] or [m:ss]
-            let pattern = #"\[(\d{1,2}):(\d{2})(?:\.(\d{1,2}))?\]"#
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
-            let nsLine = line as NSString
-            if let match = regex.firstMatch(in: line, range: NSRange(location: 0, length: nsLine.length)) {
-                let minStr = nsLine.substring(with: match.range(at: 1))
-                let secStr = nsLine.substring(with: match.range(at: 2))
-                let csRange = match.range(at: 3)
-                let centiStr = csRange.location != NSNotFound ? nsLine.substring(with: csRange) : "0"
-                let minutes = Double(minStr) ?? 0
-                let seconds = Double(secStr) ?? 0
-                let centis = Double(centiStr) ?? 0
-                let time = minutes * 60 + seconds + centis / 100.0
-                let textStart = match.range.location + match.range.length
-                let text = nsLine.substring(from: textStart).trimmingCharacters(in: .whitespaces)
-                if !text.isEmpty {
-                    result.append((time, text))
-                }
-            }
-        }
-        return result.sorted { $0.0 < $1.0 }
-    }
-
     func lyricLine(at elapsed: Double) -> String {
         guard !syncedLyrics.isEmpty else { return currentLyrics }
         // Binary search for last line with time <= elapsed
@@ -542,14 +522,21 @@ class MusicManager: ObservableObject {
         DispatchQueue.main.async(execute: workItem)
     }
 
+    private var artworkRequestID = 0
+
     private func updateArtwork(_ artworkData: Data) {
+        artworkRequestID &+= 1
+        let requestID = artworkRequestID
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
 
             if let artworkImage = NSImage(data: artworkData) {
                 DispatchQueue.main.async { [weak self] in
-                    self?.usingAppIconForArtwork = false
-                    self?.updateAlbumArt(newAlbumArt: artworkImage)
+                    // Fast track skips can finish decoding out of order; never apply
+                    // artwork that no longer belongs to the current track.
+                    guard let self, requestID == self.artworkRequestID else { return }
+                    self.usingAppIconForArtwork = false
+                    self.updateAlbumArt(newAlbumArt: artworkImage)
                 }
             }
         }
@@ -571,10 +558,7 @@ class MusicManager: ObservableObject {
         }
     }
 
-    private var workItem: DispatchWorkItem?
-
     func updateAlbumArt(newAlbumArt: NSImage) {
-        workItem?.cancel()
         withAnimation(.smooth) {
             self.albumArt = newAlbumArt
             if Defaults[.coloredSpectrogram] {
@@ -751,51 +735,6 @@ class MusicManager: ObservableObject {
                     await youtubeController.pollPlaybackState()
                 } else {
                     await self?.activeController?.updatePlaybackInfo()
-                }
-            }
-        }
-    }
-    
-    
-    func syncVolumeFromActiveApp() async {
-        // Check if bundle identifier is valid and if the app is actually running
-        guard let bundleID = bundleIdentifier, !bundleID.isEmpty,
-              NSWorkspace.shared.runningApplications.contains(where: { $0.bundleIdentifier == bundleID }) else { return }
-        
-        var script: String?
-        if bundleID == "com.apple.Music" {
-            script = """
-            tell application "Music"
-                if it is running then
-                    get sound volume
-                else
-                    return 50
-                end if
-            end tell
-            """
-        } else if bundleID == "com.spotify.client" {
-            script = """
-            tell application "Spotify"
-                if it is running then
-                    get sound volume
-                else
-                    return 50
-                end if
-            end tell
-            """
-        } else {
-            // For unsupported apps, don't sync volume
-            return
-        }
-        
-        if let volumeScript = script,
-           let result = try? await AppleScriptHelper.execute(volumeScript) {
-            let volumeValue = result.int32Value
-            let currentVolume = Double(volumeValue) / 100.0
-            
-            await MainActor.run {
-                if abs(currentVolume - self.volume) > 0.01 {
-                    self.volume = currentVolume
                 }
             }
         }

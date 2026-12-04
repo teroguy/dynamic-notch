@@ -38,8 +38,7 @@ class WebcamManager: NSObject, ObservableObject {
     }
 
     private let sessionQueue = DispatchQueue(label: "BoringNotch.WebcamManager.SessionQueue", qos: .userInitiated)
-    
-    private var isCleaningUp: Bool = false
+
     private var mirrorSettingCancellable: AnyCancellable?
     
     // MARK: - Constants
@@ -189,12 +188,8 @@ class WebcamManager: NSObject, ObservableObject {
                 session.beginConfiguration()
                 session.sessionPreset = .high
                 session.addInput(videoInput)
-                
-                let videoOutput = AVCaptureVideoDataOutput()
-                videoOutput.setSampleBufferDelegate(nil, queue: nil)
-                if session.canAddOutput(videoOutput) {
-                    session.addOutput(videoOutput)
-                }
+                // No AVCaptureVideoDataOutput: the preview layer renders directly from
+                // the session, and a delegate-less output only copied every frame.
                 session.commitConfiguration()
                 
                 self.captureSession = session

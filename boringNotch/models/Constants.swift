@@ -11,11 +11,13 @@ import Defaults
 private let availableDirectories = FileManager
     .default
     .urls(for: .documentDirectory, in: .userDomainMask)
-let documentsDirectory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-let bundleIdentifier = Bundle.main.bundleIdentifier!
+let documentsDirectory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+    ?? FileManager.default.temporaryDirectory
+let bundleIdentifier = Bundle.main.bundleIdentifier ?? "theboringteam.boringnotch"
 let appVersion = "\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") (\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""))"
 
-let temporaryDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+let temporaryDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+    ?? FileManager.default.temporaryDirectory
 let spacing: CGFloat = 16
 
 struct CustomVisualizer: Codable, Hashable, Equatable, Defaults.Serializable {
@@ -194,9 +196,14 @@ extension Defaults.Keys {
     // Show or hide the title bar
     static let hideTitleBar = Key<Bool>("hideTitleBar", default: true)
     
-    // Helper to determine the default media controller based on NowPlaying deprecation status
+    // Default media controller seed. This runs while `Defaults.Keys` initialize, so it
+    // must stay nonisolated and may not touch `MusicManager.shared` (a `@MainActor`
+    // singleton). Use the last result of the MediaRemote probe when it is already known;
+    // otherwise keep the historical `.nowPlaying` seed. Once the probe resolves,
+    // `MusicManager.setActiveControllerBasedOnPreference()` switches to Apple Music if
+    // Now Playing is unavailable, so a stale seed is corrected immediately.
     static var defaultMediaController: MediaControllerType {
-        if MusicManager.shared.isNowPlayingDeprecated {
+        if MediaChecker.lastKnownDeprecation == true {
             return .appleMusic
         } else {
             return .nowPlaying

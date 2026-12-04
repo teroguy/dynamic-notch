@@ -9,8 +9,10 @@ import Foundation
 import Combine
 import SwiftUI
 
-// Playback state is mutated on the main actor; the instance is shared with async tasks.
-class SpotifyController: MediaControllerProtocol, @unchecked Sendable {
+/// Every `@Published` mutation and AppleScript call site is main-actor isolated, so the
+/// class is implicitly `Sendable` and no `@unchecked Sendable` escape hatch is needed.
+@MainActor
+final class SpotifyController: MediaControllerProtocol {
     func setFavorite(_ favorite: Bool) async {
         //Placeholder
     }
@@ -48,12 +50,15 @@ class SpotifyController: MediaControllerProtocol, @unchecked Sendable {
     }
     
     private func setupPlaybackStateChangeObserver() {
-        notificationTask = Task { @Sendable [weak self] in
+        // The task inherits the controller's main-actor isolation, so the update is
+        // applied on the main actor no matter which thread delivered the notification.
+        notificationTask = Task { [weak self] in
             let notifications = DistributedNotificationCenter.default().notifications(
                 named: NSNotification.Name("com.spotify.client.PlaybackStateChanged")
             )
-            
+
             for await _ in notifications {
+                guard !Task.isCancelled else { return }
                 await self?.updatePlaybackInfo()
             }
         }
@@ -98,6 +103,17 @@ class SpotifyController: MediaControllerProtocol, @unchecked Sendable {
     }
     
     func updatePlaybackInfo() async {
+        // Never send AppleScript to a closed app: doing so makes macOS launch
+        // Spotify again right after the user quit it.
+        guard isActive() else {
+            if playbackState.isPlaying || playbackState.title != "I'm Handsome" {
+                artworkFetchTask?.cancel()
+                artworkFetchTask = nil
+                lastArtworkURL = nil
+                playbackState = PlaybackState(bundleIdentifier: "com.spotify.client")
+            }
+            return
+        }
         guard let descriptor = try? await fetchPlaybackInfoAsync() else { return }
         guard descriptor.numberOfItems >= 10 else { return }
         
@@ -138,24 +154,28 @@ class SpotifyController: MediaControllerProtocol, @unchecked Sendable {
             guard artworkURL != lastArtworkURL || state.artwork == nil else { return }
             artworkFetchTask?.cancel()
 
-            let currentState = state
+            let expectedTitle = state.title
+            let expectedArtist = state.artist
 
-            artworkFetchTask = Task {
+            // The task inherits main-actor isolation; only the network fetch runs off it.
+            artworkFetchTask = Task { [weak self] in
                 do {
                     let data = try await ImageService.shared.fetchImageData(from: url)
-
-                    await MainActor.run { [weak self] in
-                        guard let self = self else { return }
-                        var updatedState = currentState
-                        updatedState.artwork = data
-                        self.playbackState = updatedState
-                        self.lastArtworkURL = artworkURL
+                    try Task.checkCancellation()
+                    guard let self else { return }
+                    // Never apply artwork that belongs to a track which is no longer current.
+                    guard self.playbackState.title == expectedTitle,
+                          self.playbackState.artist == expectedArtist else {
                         self.artworkFetchTask = nil
+                        return
                     }
+                    var updatedState = self.playbackState
+                    updatedState.artwork = data
+                    self.playbackState = updatedState
+                    self.lastArtworkURL = artworkURL
+                    self.artworkFetchTask = nil
                 } catch {
-                    await MainActor.run { [weak self] in
-                        self?.artworkFetchTask = nil
-                    }
+                    self?.artworkFetchTask = nil
                 }
             }
         }

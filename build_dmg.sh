@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -e
 
-echo "🔨 Сборка Dynamic Notch..."
+echo "🔨 Сборка Dynamic Notch (${CONFIGURATION:-Release})..."
 if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
     export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
 fi
 
-xcodebuild -scheme boringNotch -configuration Debug -derivedDataPath .build build -quiet
+CONFIGURATION="${CONFIGURATION:-Release}"
+xcodebuild -scheme boringNotch -configuration "$CONFIGURATION" -derivedDataPath .build build -quiet
 
 APP_PATH=$(find .build/Build/Products -name "Boring Notch.app" -type d | head -n 1)
 

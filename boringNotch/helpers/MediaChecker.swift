@@ -15,7 +15,31 @@ final class MediaChecker: Sendable {
         case timeout
     }
 
+    /// Result of the last probe, readable synchronously from nonisolated contexts such
+    /// as `Defaults.Keys` initialization, which must not touch the `@MainActor`
+    /// `MusicManager` singleton. Guarded by `cacheLock`; `nil` until the probe runs.
+    private static let cacheLock = NSLock()
+    private static var cachedDeprecation: Bool?
+
+    static var lastKnownDeprecation: Bool? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return cachedDeprecation
+    }
+
+    private static func recordDeprecation(_ isDeprecated: Bool) {
+        cacheLock.lock()
+        cachedDeprecation = isDeprecated
+        cacheLock.unlock()
+    }
+
     func checkDeprecationStatus() async throws -> Bool {
+        let isDeprecated = try await runDeprecationProbe()
+        Self.recordDeprecation(isDeprecated)
+        return isDeprecated
+    }
+
+    private func runDeprecationProbe() async throws -> Bool {
         try await Task.detached(priority: .userInitiated) {
             guard let scriptURL = Bundle.main.url(forResource: "mediaremote-adapter", withExtension: "pl"),
                   let nowPlayingTestClientPath = Bundle.main.url(forResource: "MediaRemoteAdapterTestClient", withExtension: nil)?.path,

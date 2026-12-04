@@ -55,7 +55,7 @@ struct InlineHUD: View {
                     .allowsTightening(true)
                     .contentTransition(.numericText())
             }
-            .frame(width: 100 - (hoverAnimation ? 0 : 12) + gestureProgress / 2, height: vm.notchSize.height - (hoverAnimation ? 0 : 12), alignment: .leading)
+            .frame(width: 100 - (hoverAnimation ? 0 : 12) + gestureProgress / 2, height: max(0, vm.notchSize.height - (hoverAnimation ? 0 : 12)), alignment: .leading)
             
             Rectangle()
                 .fill(.black)

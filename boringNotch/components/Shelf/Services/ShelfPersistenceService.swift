@@ -17,6 +17,11 @@ final class ShelfPersistenceService {
     private let fileURL: URL
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    /// Encoding + atomic disk write for a large shelf can stall the main thread.
+    private let saveQueue = DispatchQueue(
+        label: "com.theboringteam.boringnotch.shelf.save",
+        qos: .utility
+    )
 
     private init() {
         let fm = FileManager.default
@@ -71,11 +76,19 @@ final class ShelfPersistenceService {
     }
 
     func save(_ items: [ShelfItem]) {
-        do {
-            let data = try encoder.encode(items)
-            try data.write(to: fileURL, options: Data.WritingOptions.atomic)
-        } catch {
-            print("Failed to save shelf items: \(error.localizedDescription)")
+        let fileURL = self.fileURL
+        // `ShelfItem` is Sendable; encode/write off-main on one serial queue so
+        // successive saves stay ordered.
+        saveQueue.async {
+            do {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted]
+                encoder.dateEncodingStrategy = .iso8601
+                let data = try encoder.encode(items)
+                try data.write(to: fileURL, options: Data.WritingOptions.atomic)
+            } catch {
+                print("Failed to save shelf items: \(error.localizedDescription)")
+            }
         }
     }
 }

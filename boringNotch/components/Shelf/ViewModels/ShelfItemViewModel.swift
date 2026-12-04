@@ -24,6 +24,15 @@ final class ShelfItemViewModel: ObservableObject {
     private var sharingAccessingURLs: [URL] = []
     private static var copiedURLs: [URL] = []
 
+    /// Releases security-scoped access held for the last Copy action. Called on
+    /// termination so copied file scopes never outlive the app.
+    static func releaseAllCopiedSecurityScopes() {
+        for url in copiedURLs {
+            url.stopAccessingSecurityScopedResource()
+        }
+        copiedURLs.removeAll()
+    }
+
     private let selection = ShelfSelectionModel.shared
 
     init(item: ShelfItem) {

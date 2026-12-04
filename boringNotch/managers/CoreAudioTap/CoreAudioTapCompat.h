@@ -22,6 +22,15 @@ extern "C" {
 #endif
 
 /// Storage must be at least 8 bytes, 8-byte aligned (allocate as UInt64).
+_Static_assert(sizeof(_Atomic float) <= 8, "unexpected _Atomic float size");
+_Static_assert(_Alignof(_Atomic float) <= 8, "unexpected _Atomic float alignment");
+
+/// Initializes the atomic before the first use. Storing to uninitialized atomic
+/// storage is undefined behaviour (caught by ThreadSanitizer on some SDKs).
+static inline void BNAtomicFloatInit(void *storage, float value) {
+    atomic_init((_Atomic float *)storage, value);
+}
+
 static inline void BNAtomicFloatStore(void *storage, float value) {
     atomic_store_explicit((_Atomic float *)storage, value, memory_order_relaxed);
 }

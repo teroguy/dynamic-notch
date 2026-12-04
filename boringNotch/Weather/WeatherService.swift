@@ -5,10 +5,10 @@
 //  Service to fetch and manage Apple WeatherKit and Open-Meteo forecasts.
 //
 
+import AppKit
 import Combine
 import CoreLocation
 import Foundation
-import SQLite3
 import SwiftUI
 
 public final class WeatherService: NSObject, ObservableObject, CLLocationManagerDelegate {
@@ -18,11 +18,20 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
     @Published public private(set) var isLoading: Bool = false
     @Published public private(set) var lastError: String?
     @Published public private(set) var detectedCity: String = ""
+    @Published public private(set) var locationAuthorizationStatus: CLAuthorizationStatus = .notDetermined
 
     private let locationManager = CLLocationManager()
+    private let geocoder = CLGeocoder()
     private var currentLocation: CLLocationCoordinate2D?
+    private var hasReceivedCoreLocation: Bool = false
+    private var lastFetchedLocation: CLLocation?
     private var lastFetchDate: Date = .distantPast
+    private let significantDistanceMeters: CLLocationDistance = 3000
     private let cacheKey = "com.theboringteam.boringnotch.weatherCache"
+
+    public var isLocationDenied: Bool {
+        locationAuthorizationStatus == .denied || locationAuthorizationStatus == .restricted
+    }
 
     private override init() {
         super.init()
@@ -35,23 +44,14 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyKilometer
 
-        // Try to get cached location immediately so UI doesn't wait
-        if let cachedCoords = readCachedCoordinatesFromAppleWeather() {
-            currentLocation = CLLocationCoordinate2D(latitude: cachedCoords.0, longitude: cachedCoords.1)
-            reverseGeocode(latitude: cachedCoords.0, longitude: cachedCoords.1)
-        }
-
-        // Start location updates
         let status = locationManager.authorizationStatus
-        if status == .notDetermined {
-            locationManager.requestWhenInUseAuthorization()
-        } else if isLocationAuthorized {
-            locationManager.startUpdatingLocation()
-        }
+        locationAuthorizationStatus = status
 
-        // Trigger initial fetch
-        Task { [weak self] in
-            await self?.fetchWeatherIfNeeded()
+        // Never request authorization or start updates at launch: Weather may never
+        // be opened, and continuous CoreLocation polling woke the radio 24/7.
+        // The Weather tab triggers `fetchWeatherIfNeeded()` on demand.
+        if isLocationDenied {
+            handleLocationDenied()
         }
     }
 
@@ -60,32 +60,77 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
         return status == .authorizedAlways || status == .authorized
     }
 
+    private func requestLocationAuthorization() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if !NSApp.isActive {
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            self.locationManager.requestWhenInUseAuthorization()
+        }
+    }
+
+    private func handleLocationDenied() {
+        weather = nil
+        detectedCity = ""
+        currentLocation = nil
+        hasReceivedCoreLocation = false
+        lastFetchedLocation = nil
+        isLoading = false
+        lastError = String(localized: "Location access is denied. Allow access in System Settings to see the weather for your city.")
+    }
+
     public func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        if isLocationAuthorized {
-            locationManager.startUpdatingLocation()
+        let status = manager.authorizationStatus
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.locationAuthorizationStatus = status
+            if self.isLocationAuthorized {
+                self.lastError = nil
+                // One fix on demand instead of a permanent GPS/Wi-Fi watch.
+                self.locationManager.requestLocation()
+            } else if self.isLocationDenied {
+                self.handleLocationDenied()
+            }
         }
     }
 
     public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let location = locations.last else { return }
+        // We only need a single fix; stop the watch as soon as it arrives.
+        manager.stopUpdatingLocation()
+
+        let isFirstCoreLocation = !hasReceivedCoreLocation
+        let movedSignificantly = lastFetchedLocation.map {
+            location.distance(from: $0) > significantDistanceMeters
+        } ?? true
+
+        hasReceivedCoreLocation = true
         currentLocation = location.coordinate
         reverseGeocode(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
 
-        // Only refresh weather if older than 15 minutes
-        if Date().timeIntervalSince(lastFetchDate) > 900 {
+        // Immediately fetch on first real CoreLocation fix or significant movement (> 3 km),
+        // otherwise respect the 15-minute refresh interval.
+        if isFirstCoreLocation || movedSignificantly || Date().timeIntervalSince(lastFetchDate) > 900 {
             Task { [weak self] in
-                await self?.fetchWeather()
+                await self?.fetchWeather(force: isFirstCoreLocation || movedSignificantly)
             }
         }
     }
 
     public func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         print("[WeatherService] Location error: \(error.localizedDescription)")
+        if let clError = error as? CLError, clError.code == .denied {
+            DispatchQueue.main.async { [weak self] in
+                self?.locationAuthorizationStatus = .denied
+                self?.handleLocationDenied()
+            }
+        }
     }
 
     private func reverseGeocode(latitude: Double, longitude: Double) {
         let location = CLLocation(latitude: latitude, longitude: longitude)
-        let geocoder = CLGeocoder()
+        geocoder.cancelGeocode()
         geocoder.reverseGeocodeLocation(location, preferredLocale: Locale.current) { [weak self] placemarks, _ in
             if let placemark = placemarks?.first {
                 let city = placemark.locality ?? placemark.subAdministrativeArea ?? placemark.administrativeArea ?? placemark.name
@@ -99,33 +144,70 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
     }
 
     // MARK: - Weather Fetching
+    @MainActor
     public func fetchWeatherIfNeeded() async {
+        let status = locationManager.authorizationStatus
+        locationAuthorizationStatus = status
+
+        if status == .notDetermined {
+            requestLocationAuthorization()
+            return
+        }
+
+        if isLocationDenied {
+            handleLocationDenied()
+            return
+        }
+
+        if !hasReceivedCoreLocation {
+            locationManager.requestLocation()
+            return
+        }
+
         if weather == nil || Date().timeIntervalSince(lastFetchDate) > 900 {
             await fetchWeather()
         }
     }
 
     private func getCoordinates() -> (Double, Double)? {
-        if let loc = currentLocation {
-            return (loc.latitude, loc.longitude)
+        guard hasReceivedCoreLocation, let loc = currentLocation else {
+            return nil
         }
-        if let cached = readCachedCoordinatesFromAppleWeather() {
-            return cached
-        }
-        // Never invent a location (the old hardcoded fallback showed another city's
-        // weather to every user who denied Location access).
-        return nil
+        return (loc.latitude, loc.longitude)
     }
 
     @MainActor
-    public func fetchWeather() async {
+    public func fetchWeather(force: Bool = false) async {
+        let status = locationManager.authorizationStatus
+        locationAuthorizationStatus = status
+
+        if status == .notDetermined {
+            requestLocationAuthorization()
+            return
+        }
+
+        if isLocationDenied {
+            handleLocationDenied()
+            return
+        }
+
         guard !isLoading else { return }
+        if !force, weather != nil, Date().timeIntervalSince(lastFetchDate) <= 900,
+           let lastLoc = lastFetchedLocation,
+           let coords = currentLocation,
+           CLLocation(latitude: coords.latitude, longitude: coords.longitude).distance(from: lastLoc) <= significantDistanceMeters {
+            return
+        }
+
         isLoading = true
         lastError = nil
 
         guard let coords = getCoordinates() else {
+            locationManager.requestLocation()
             isLoading = false
-            lastError = String(localized: "Location unavailable — grant Location access to show local weather.")
+            if weather == nil {
+                lastError = String(localized: "Determining your location... Please make sure Location Services are enabled.")
+            }
             return
         }
 
@@ -134,6 +216,7 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
             if let appleData = await fetchAppleWeather(latitude: coords.0, longitude: coords.1, token: token) {
                 self.weather = appleData
                 self.lastFetchDate = Date()
+                self.lastFetchedLocation = CLLocation(latitude: coords.0, longitude: coords.1)
                 self.isLoading = false
                 saveCachedWeather(appleData)
                 return
@@ -144,6 +227,7 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
         if let openMeteoData = await fetchOpenMeteoWeather(latitude: coords.0, longitude: coords.1) {
             self.weather = openMeteoData
             self.lastFetchDate = Date()
+            self.lastFetchedLocation = CLLocation(latitude: coords.0, longitude: coords.1)
             self.isLoading = false
             saveCachedWeather(openMeteoData)
             return
@@ -320,6 +404,7 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
                 let precips = dailyJSON["precipitation_probability_max"] as? [Double]
 
                 let df = DateFormatter()
+                df.locale = Locale(identifier: "en_US_POSIX")
                 df.dateFormat = "yyyy-MM-dd"
 
                 // Guard every parallel array: Open-Meteo may return mismatched lengths.
@@ -359,6 +444,7 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
                 let isDays = hourlyJSON["is_day"] as? [Int]
 
                 let hf = DateFormatter()
+                hf.locale = Locale(identifier: "en_US_POSIX")
                 hf.dateFormat = "yyyy-MM-dd'T'HH:mm"
                 let now = Date().addingTimeInterval(-1800)
 
@@ -445,33 +531,6 @@ public final class WeatherService: NSObject, ObservableObject, CLLocationManager
             return nil
         }
         return token
-    }
-
-    private func readCachedCoordinatesFromAppleWeather() -> (Double, Double)? {
-        let dbPath = ("~/Library/Containers/com.apple.weather/Data/Library/Caches/com.apple.weather/Cache.db" as NSString).expandingTildeInPath
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return nil }
-        defer { sqlite3_close(db) }
-
-        let query = "SELECT request_key FROM cfurl_cache_response WHERE request_key LIKE '%weatherkit.apple.com/api/%' ORDER BY entry_ID DESC LIMIT 1;"
-        var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, query, -1, &stmt, nil) == SQLITE_OK {
-            defer { sqlite3_finalize(stmt) }
-            if sqlite3_step(stmt) == SQLITE_ROW, let cString = sqlite3_column_text(stmt, 0) {
-                let urlStr = String(cString: cString)
-                let pattern = #"/(-?\d+\.\d+)/(-?\d+\.\d+)"#
-                if let regex = try? NSRegularExpression(pattern: pattern),
-                   let match = regex.firstMatch(in: urlStr, range: NSRange(urlStr.startIndex..., in: urlStr)) {
-                    if let latRange = Range(match.range(at: 1), in: urlStr),
-                       let lonRange = Range(match.range(at: 2), in: urlStr),
-                       let lat = Double(urlStr[latRange]),
-                       let lon = Double(urlStr[lonRange]) {
-                        return (lat, lon)
-                    }
-                }
-            }
-        }
-        return nil
     }
 
     private func saveCachedWeather(_ data: WeatherData) {

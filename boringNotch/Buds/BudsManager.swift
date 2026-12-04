@@ -80,7 +80,7 @@ final class BudsManager: NSObject, ObservableObject {
 
     // MARK: Private connection state
     private var rfcommChannel: IOBluetoothRFCOMMChannel?
-    private var receiveBuffer = Data()
+    private var frameAssembler = SppFrameAssembler()
     private var connectRetryCount = 0
     private let maxConnectRetries = 2
     private let attemptTimeout: TimeInterval = 35
@@ -104,6 +104,9 @@ final class BudsManager: NSObject, ObservableObject {
     private var suppressAutoConnect = false
     private var lastAutoAttempt: Date?
     private let autoConnectCooldown: TimeInterval = 15
+    /// Grows while the paired buds stay powered off / in the case, so Boring Notch
+    /// does not dial `openConnection()` + SDP every 15 seconds forever.
+    private var autoConnectBackoff: TimeInterval = 0
     private var autoConnectTimer: AnyCancellable?
     private var silentConnect = false
     private var pendingConnectBanner = false
@@ -211,6 +214,7 @@ final class BudsManager: NSObject, ObservableObject {
             pendingConnectTask?.cancel()
             pendingConnectTask = nil
         }
+        rfcommChannel?.setDelegate(nil)
         rfcommChannel?.close()
         rfcommChannel = nil
         if closeBaseband {
@@ -226,7 +230,7 @@ final class BudsManager: NSObject, ObservableObject {
         connectedModel = nil
         connectedName = nil
         connectedAddress = nil
-        receiveBuffer = Data()
+        frameAssembler.reset()
     }
 
     // MARK: - Auto connect
@@ -397,10 +401,11 @@ final class BudsManager: NSObject, ObservableObject {
               !isConnected, rfcommChannel == nil, !isConnecting,
               !suppressAutoConnect, !handedOffToPhone else { return }
         if !force, let last = lastAutoAttempt,
-           Date().timeIntervalSince(last) < autoConnectCooldown { return }
+           Date().timeIntervalSince(last) < min(autoConnectCooldown + autoConnectBackoff, 120) { return }
         guard let device = preferredPairedBuds() else { return }
 
         lastAutoAttempt = Date()
+        autoConnectBackoff = min(max(autoConnectBackoff, 15) * 2, 105)
         autoConnectShouldNotify = true
         connect(
             to: DiscoveredDevice(device: device),
@@ -536,6 +541,7 @@ final class BudsManager: NSObject, ObservableObject {
     }
 
     func stopScanning() {
+        inquiry?.delegate = nil
         inquiry?.stop()
         inquiry = nil
         isScanning = false
@@ -607,12 +613,13 @@ final class BudsManager: NSObject, ObservableObject {
             "attempt \(connectRetryCount + 1)/\(maxConnectRetries + 1) cachedSDP=\(useCachedSDP)")
         startAttemptTimeout(device: device, model: model, generation: generation)
 
-        Task.detached(priority: .userInitiated) { [weak self] in
-            guard let self else { return }
-            let (channelId, linkUp) = self.resolveChannel(
+        // SDP queries and `openConnection()` block for seconds. Never run them on a
+        // Swift Concurrency cooperative worker; use a dedicated serial queue instead.
+        BudsQueues.resolve.async { [weak self] in
+            let (channelId, linkUp) = BudsManager.resolveChannel(
                 target: target, uuidStrings: uuidStrings, useCache: useCachedSDP)
-            await MainActor.run {
-                guard self.isConnecting, self.connectGeneration == generation else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.isConnecting, self.connectGeneration == generation else { return }
                 self.attemptSawLiveLink = linkUp
                 if let channelId {
                     self.connectViaRFCOMM(
@@ -644,6 +651,7 @@ final class BudsManager: NSObject, ObservableObject {
         attemptTimeoutTask?.cancel()
         attemptTimeoutTask = nil
         connectGeneration &+= 1
+        rfcommChannel?.setDelegate(nil)
         rfcommChannel?.close()
         rfcommChannel = nil
         connectRetryCount += 1
@@ -687,65 +695,6 @@ final class BudsManager: NSObject, ObservableObject {
         }
     }
 
-    private nonisolated func resolveChannel(
-        target: IOBluetoothDevice,
-        uuidStrings: [String],
-        useCache: Bool
-    ) -> (channel: BluetoothRFCOMMChannelID?, linkUp: Bool) {
-        var linkUp = target.isConnected()
-        if !linkUp {
-            let started = Date()
-            let result = target.openConnection()
-            linkUp = result == kIOReturnSuccess && Date().timeIntervalSince(started) < 1
-            BudsDiagnosticsLog.shared.log(String(
-                format: "openConnection 0x%08x in %.1fs",
-                UInt32(bitPattern: result),
-                Date().timeIntervalSince(started)))
-        }
-
-        let uuids: [(string: String, uuid: IOBluetoothSDPUUID)] = uuidStrings.map { string in
-            let bytes = Self.uuidStringToBytes(string)
-            return (string, IOBluetoothSDPUUID(bytes: bytes, length: bytes.count))
-        }
-
-        if useCache, let match = firstChannel(on: target, uuids: uuids) {
-            BudsDiagnosticsLog.shared.log("SPP cached: \(match.string) -> rfcomm \(match.channel)")
-            return (match.channel, linkUp)
-        }
-        _ = target.performSDPQuery(nil)
-        for _ in 0..<40 {
-            Thread.sleep(forTimeInterval: 0.2)
-            if let match = firstChannel(on: target, uuids: uuids) {
-                BudsDiagnosticsLog.shared.log("SPP found: \(match.string) -> rfcomm \(match.channel)")
-                return (match.channel, linkUp)
-            }
-        }
-        BudsDiagnosticsLog.shared.log("no SPP record for known UUIDs")
-        return (nil, linkUp)
-    }
-
-    private nonisolated func firstChannel(
-        on target: IOBluetoothDevice,
-        uuids: [(string: String, uuid: IOBluetoothSDPUUID)]
-    ) -> (string: String, channel: BluetoothRFCOMMChannelID)? {
-        for candidate in uuids {
-            if let channel = Self.rfcommChannel(on: target, uuid: candidate.uuid) {
-                return (candidate.string, channel)
-            }
-        }
-        return nil
-    }
-
-    private nonisolated static func rfcommChannel(
-        on target: IOBluetoothDevice,
-        uuid: IOBluetoothSDPUUID
-    ) -> BluetoothRFCOMMChannelID? {
-        guard let record = target.getServiceRecord(for: uuid) else { return nil }
-        var channelId: BluetoothRFCOMMChannelID = 0
-        guard record.getRFCOMMChannelID(&channelId) == kIOReturnSuccess else { return nil }
-        return channelId
-    }
-
     private func connectViaRFCOMM(
         device: DiscoveredDevice,
         model: BudsModel,
@@ -785,6 +734,7 @@ final class BudsManager: NSObject, ObservableObject {
 
     private func markConnected() {
         guard !isConnected, rfcommChannel != nil else { return }
+        autoConnectBackoff = 0
         attemptTimeoutTask?.cancel()
         attemptTimeoutTask = nil
         isConnecting = false
@@ -862,12 +812,20 @@ final class BudsManager: NSObject, ObservableObject {
         guard let channel = rfcommChannel else { return }
         let encoded = message.encode(legacy: connectedModel?.usesLegacyProtocol ?? false)
         let limit = max(1, channelMtu)
-        var offset = 0
-        while offset < encoded.count {
-            let size = min(limit, encoded.count - offset)
-            var chunk = [UInt8](encoded[offset..<(offset + size)])
-            _ = channel.writeSync(&chunk, length: UInt16(size))
-            offset += size
+        let bytes = [UInt8](encoded)
+        // `writeSync` can block for as long as the Bluetooth baseband stalls; never
+        // run it on the main thread. A dedicated serial queue keeps frames ordered.
+        BudsQueues.write.async {
+            var buffer = bytes
+            var offset = 0
+            while offset < buffer.count {
+                let size = min(limit, buffer.count - offset)
+                buffer.withUnsafeMutableBufferPointer { pointer in
+                    guard let base = pointer.baseAddress else { return }
+                    _ = channel.writeSync(base + offset, length: UInt16(size))
+                }
+                offset += size
+            }
         }
     }
 
@@ -1085,45 +1043,15 @@ final class BudsManager: NSObject, ObservableObject {
     // MARK: - Receive
 
     private func handleReceivedData(_ data: Data) {
-        receiveBuffer.append(data)
-        while let message = extractMessage() {
+        frameAssembler.append(data)
+        // A corrupt stream must never grow the buffer without bound. Dropping the
+        // backlog re-synchronises on the next valid preamble.
+        if frameAssembler.didResetOnOverflow {
+            BudsDiagnosticsLog.shared.log("receive buffer exceeded 64 KB; resetting")
+        }
+        while let message = frameAssembler.nextMessage() {
             handleMessage(message)
         }
-    }
-
-    private func extractMessage() -> SppMessage? {
-        while receiveBuffer.count >= 5 {
-            let base = receiveBuffer.startIndex
-            let preamble = receiveBuffer[base]
-
-            let size: Int
-            switch preamble {
-            case 0xFE:
-                size = Int(receiveBuffer[base + 2])
-            case 0xFD, 0xFC:
-                let header = Int(receiveBuffer[base + 1]) | (Int(receiveBuffer[base + 2]) << 8)
-                size = header & 0x3FF
-            default:
-                receiveBuffer.removeFirst()
-                continue
-            }
-
-            let frameLength = size + 4
-            guard frameLength >= 5 else {
-                // Consume corrupted zero-size preamble instead of wedging the stream.
-                receiveBuffer.removeFirst()
-                continue
-            }
-            guard receiveBuffer.count >= frameLength else { return nil }
-
-            let frame = Data(receiveBuffer[base..<(base + frameLength)])
-            let message = SppMessage.decode(frame)
-            receiveBuffer = Data(receiveBuffer[(base + frameLength)...])
-            if let message {
-                return message
-            }
-        }
-        return nil
     }
 
     private func handleMessage(_ message: SppMessage) {
@@ -1136,12 +1064,7 @@ final class BudsManager: NSObject, ObservableObject {
         case .statusUpdated:
             parseStatusUpdate(message.payload)
         case .noiseControlsUpdate:
-            if !message.payload.isEmpty,
-               let mode = NoiseControlMode(rawValue: Int(message.payload[0])) {
-                var copy = status
-                copy.noiseControlMode = mode
-                status = copy
-            }
+            status = BudsStatusDecoder.applyingNoiseControlUpdate(message.payload, to: status)
         case .debugGetAllData:
             parseGetAllData(message.payload)
         case .debugSerialNumber:
@@ -1156,209 +1079,37 @@ final class BudsManager: NSObject, ObservableObject {
     }
 
     private func parseStatusUpdate(_ payload: Data) {
-        var copy = status
-        if connectedModel?.usesLegacyProtocol == true {
-            guard payload.count >= 3 else { return }
-            copy.batteryLeft = Int(payload[1])
-            copy.batteryRight = Int(payload[2])
-        } else {
-            guard payload.count >= 3 else { return }
-            copy.batteryLeft = Int(payload[1])
-            copy.batteryRight = Int(payload[2])
-            if payload.count > 5 { applyPlacement(payload[5], to: &copy) }
-            if payload.count > 6 { copy.batteryCase = Int(payload[6]) }
-        }
-        status = copy
+        status = BudsStatusDecoder.applyingStatusUpdate(
+            payload,
+            to: status,
+            legacy: connectedModel?.usesLegacyProtocol == true
+        )
         maybeShowConnectBanner()
-    }
-
-    private func applyPlacement(_ byte: UInt8, to status: inout BudsStatus) {
-        status.placementLeft = BudsStatus.Placement(rawValue: Int(byte >> 4)) ?? .unknown
-        status.placementRight = BudsStatus.Placement(rawValue: Int(byte & 0x0F)) ?? .unknown
-        status.isLeftWearing = status.placementLeft == .wearing
-        status.isRightWearing = status.placementRight == .wearing
-        status.isLeftCharging = status.placementLeft.isInCase
-        status.isRightCharging = status.placementRight.isInCase
     }
 
     private func parseExtendedStatusUpdate(_ payload: Data) {
-        var copy = status
-        if connectedModel?.usesLegacyProtocol == true {
-            parseLegacyExtendedStatus(payload, into: &copy)
-        } else {
-            parseModernExtendedStatus(payload, into: &copy)
-        }
-        status = copy
+        status = BudsStatusDecoder.applyingExtendedStatus(
+            payload,
+            to: status,
+            legacy: connectedModel?.usesLegacyProtocol == true
+        )
         maybeShowConnectBanner()
     }
 
-    private func parseLegacyExtendedStatus(_ payload: Data, into status: inout BudsStatus) {
-        guard payload.count >= 13 else { return }
-        status.batteryLeft = Int(payload[2])
-        status.batteryRight = Int(payload[3])
-        status.isCoupled = payload[4] != 0
-        status.mainConnection = BudsStatus.MainConnection(rawValue: Int(payload[5])) ?? .right
-
-        let wearing = payload[6]
-        status.isLeftWearing = (wearing & 0x01) != 0
-        status.isRightWearing = (wearing & 0x10) != 0
-        status.ambientSoundEnabled = payload[7] != 0
-        status.ambientVoiceFocus = payload[8] != 0
-        status.ambientSoundVolume = Int(payload[9])
-
-        if payload[10] != 0 {
-            status.equalizerPreset = EqualizerPreset(rawValue: Int(payload[11])) ?? .off
-        } else {
-            status.equalizerPreset = .off
-        }
-        status.touchpadLocked = (payload[12] & 0x0F) != 0
-    }
-
-    private func parseModernExtendedStatus(_ payload: Data, into status: inout BudsStatus) {
-        guard payload.count >= 14 else { return }
-        status.batteryLeft = Int(payload[2])
-        status.batteryRight = Int(payload[3])
-        status.isCoupled = payload[4] != 0
-        status.mainConnection = BudsStatus.MainConnection(rawValue: Int(payload[5])) ?? .right
-        applyPlacement(payload[6], to: &status)
-        status.batteryCase = Int(payload[7])
-
-        let eqMode = Int(payload[9])
-        if eqMode == 7 {
-            status.equalizerPreset = .custom
-            status.customEqualizerEnabled = true
-        } else {
-            status.equalizerPreset = EqualizerPreset(rawValue: eqMode) ?? .off
-            status.customEqualizerEnabled = false
-        }
-        status.noiseControlMode = NoiseControlMode(rawValue: Int(payload[12])) ?? .off
-
-        if payload.count >= 16 {
-            status.deviceColor = BudsStatus.DeviceColor(rawValue: Int(payload[14])) ?? .black
-        }
-        if payload.count > 19 {
-            status.seamlessConnectionEnabled = (payload[19] == 0)
-        }
-        parseSoundAndAncDetails(payload, into: &status)
-    }
-
-    private func parseSoundAndAncDetails(_ payload: Data, into status: inout BudsStatus) {
-        func byte(_ index: Int) -> Int? {
-            payload.count > index ? Int(payload[index]) : nil
-        }
-
-        if let value = byte(10) { status.touchpadLocked = (value & 0x80) == 0 }
-        if let value = byte(11) {
-            if let left = TouchHoldAction(rawValue: (value >> 4) & 0x0F) {
-                status.touchHoldLeft = left
-            }
-            if let right = TouchHoldAction(rawValue: value & 0x0F) {
-                status.touchHoldRight = right
-            }
-        }
-        if let value = byte(21) {
-            status.noiseCycleRight = cycle(
-                amb: value & 1 != 0, off: value & 4 != 0, anc: value & 8 != 0)
-            status.noiseCycleLeft = cycle(
-                amb: value & 16 != 0, off: value & 64 != 0, anc: value & 128 != 0)
-        }
-        if let value = byte(23) { status.ambientSoundVolume = value }
-        if let value = byte(24) {
-            BudsDiagnosticsLog.shared.log("ANC strength: device reports step \(value)")
-            status.ancLevel = value
-        }
-        if let value = byte(26) { status.detectConversations = value == 1 }
-        if let value = byte(27) { status.detectConversationsDuration = min(value, 2) }
-        if let value = byte(32) { status.ncWithOneEarbud = value == 1 }
-        if let value = byte(33) { status.ambientCustomEnabled = value == 1 }
-        if let value = byte(34) {
-            status.ambientCustomLeft = (value >> 4) & 0x0F
-            status.ambientCustomRight = value & 0x0F
-        }
-        if let value = byte(35) { status.ambientTone = value }
-        if let value = byte(36) { status.sidetone = value == 1 }
-        if let value = byte(37) { status.ambientDuringCalls = value == 0 }
-    }
-
-    private func cycle(amb: Bool, off: Bool, anc: Bool) -> NoiseControlCycle {
-        if anc && off { return .ancOff }
-        if amb && off { return .ambientOff }
-        return .ancAmbient
-    }
-
     private func parseGetAllData(_ payload: Data) {
-        if let version = Self.firmwareBuildName(in: payload) {
-            var copy = status
-            copy.softwareVersion = version
-            status = copy
-        }
-    }
-
-    nonisolated static func firmwareBuildName(in payload: Data) -> String? {
-        let text = String(payload.map { byte -> Character in
-            (0x20...0x7E).contains(byte) ? Character(UnicodeScalar(byte)) : " "
-        })
-        guard let range = text.range(
-            of: "[A-Z][0-9]{3}[A-Z0-9]{8}",
-            options: .regularExpression
-        ) else { return nil }
-        return String(text[range])
+        status = BudsStatusDecoder.applyingGetAllData(payload, to: status)
     }
 
     private func parseSerialNumber(_ payload: Data) {
-        guard payload.count >= 22 else { return }
-        func ascii(_ range: Range<Int>) -> String {
-            let slice = payload[
-                (payload.startIndex + range.lowerBound)..<(payload.startIndex + range.upperBound)]
-            return String(decoding: slice.filter { $0 != 0 }, as: UTF8.self)
-                .trimmingCharacters(in: .whitespaces)
-        }
-        var copy = status
-        copy.serialLeft = ascii(0..<11)
-        copy.serialRight = ascii(11..<22)
-        status = copy
+        status = BudsStatusDecoder.applyingSerialNumber(payload, to: status)
     }
 
     private func parseFitResult(_ payload: Data) {
-        guard payload.count >= 2 else { return }
-        var copy = status
-        copy.fitLeft = BudsStatus.FitResult(rawValue: Int(payload[0])) ?? .unknown
-        copy.fitRight = BudsStatus.FitResult(rawValue: Int(payload[1])) ?? .unknown
-        status = copy
+        status = BudsStatusDecoder.applyingFitResult(payload, to: status)
     }
 
     private func parseCustomEqualizerData(_ payload: Data) {
-        guard payload.count >= 2 else { return }
-        let presetCount = Int(payload[0])
-        let bandCount = Int(payload[1])
-        guard bandCount > 0, presetCount >= 1 else { return }
-
-        var curves: [[Int]] = [Array(repeating: 0, count: bandCount)]
-        for preset in 1..<presetCount {
-            let base = 2 + (preset - 1) * bandCount
-            guard base + bandCount <= payload.count else { break }
-            curves.append((0..<bandCount).map {
-                Int(Int8(bitPattern: payload[base + $0]))
-            })
-        }
-
-        var copy = status
-        if !curves.isEmpty { copy.presetEqualizerCurves = curves }
-
-        let customStart = 2 + (presetCount - 1) * bandCount
-        guard customStart + bandCount <= payload.count else {
-            status = copy
-            return
-        }
-        let custom = (0..<bandCount).map {
-            Int(Int8(bitPattern: payload[customStart + $0]))
-        }
-        if !custom.allSatisfy({ $0 == 0 }) && copy.customEqualizerBands.allSatisfy({ $0 == 0 }) {
-            copy.customEqualizerBands = (0..<9).map {
-                custom.indices.contains($0) ? custom[$0] : 0
-            }
-        }
-        status = copy
+        status = BudsStatusDecoder.applyingCustomEqualizerData(payload, to: status)
     }
 
     // MARK: - Custom EQ persistence
@@ -1378,19 +1129,6 @@ final class BudsManager: NSObject, ObservableObject {
             || name.lowercased().contains("galaxy buds")
     }
 
-    private nonisolated static func uuidStringToBytes(_ uuidString: String) -> [UInt8] {
-        let hex = uuidString.replacingOccurrences(of: "-", with: "")
-        var bytes: [UInt8] = []
-        var index = hex.startIndex
-        while index < hex.endIndex {
-            let next = hex.index(index, offsetBy: 2)
-            if let byte = UInt8(hex[index..<next], radix: 16) {
-                bytes.append(byte)
-            }
-            index = next
-        }
-        return bytes
-    }
 }
 
 // MARK: - CBCentralManagerDelegate
@@ -1442,7 +1180,10 @@ extension BudsManager: IOBluetoothRFCOMMChannelDelegate {
         status error: IOReturn
     ) {
         Task { @MainActor in
+            // A superseded attempt must not hijack the channel of a newer connection.
+            guard self.rfcommChannel == nil || self.rfcommChannel === rfcommChannel else { return }
             if error == kIOReturnSuccess || rfcommChannel?.isOpen() == true {
+                rfcommChannel?.setDelegate(self)
                 self.rfcommChannel = rfcommChannel
                 self.markConnected()
             } else if self.isConnecting, let dev = self.activeDevice, let mod = self.activeModel {
@@ -1457,8 +1198,10 @@ extension BudsManager: IOBluetoothRFCOMMChannelDelegate {
         data dataPointer: UnsafeMutableRawPointer!,
         length dataLength: Int
     ) {
+        guard let dataPointer, dataLength > 0 else { return }
         let receivedData = Data(bytes: dataPointer, count: dataLength)
         Task { @MainActor in
+            guard self.rfcommChannel == nil || self.rfcommChannel === rfcommChannel else { return }
             self.handleReceivedData(receivedData)
         }
     }
@@ -1466,6 +1209,9 @@ extension BudsManager: IOBluetoothRFCOMMChannelDelegate {
     nonisolated func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
         BudsDiagnosticsLog.shared.log("rfcomm channel closed")
         Task { @MainActor in
+            // Ignore the close of a channel that was already replaced/torn down; an
+            // old attempt closing late used to destroy a newly established link.
+            guard self.rfcommChannel === rfcommChannel else { return }
             self.resetConnectionState(closeBaseband: false, bumpGeneration: true, cancelPendingConnect: false)
             self.preferFreshSDP = true
             self.stopTransientModes()

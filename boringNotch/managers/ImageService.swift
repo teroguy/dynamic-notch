@@ -43,7 +43,11 @@ public final class ImageService: ImageServiceProtocol {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             throw URLError(.unsupportedURL)
         }
-        let (data, _) = try await session.data(from: url)
+        let (data, response) = try await session.data(from: url)
+        // A 404/500 HTML page is not artwork; never decode error payloads as images.
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw URLError(.badServerResponse)
+        }
         return data
     }
 }

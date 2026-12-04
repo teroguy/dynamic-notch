@@ -23,6 +23,7 @@ struct BudsSettingsView: View {
     @State private var equalizerBands: [Int] = Array(repeating: 0, count: 9)
     @State private var muteLeft = false
     @State private var muteRight = false
+    @State private var confirmFindInEar = false
 
     private let bandLabels = ["63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
 
@@ -228,12 +229,14 @@ struct BudsSettingsView: View {
                                 .foregroundColor(.secondary)
                         }
                         Spacer()
-                        if device.isConnected {
-                            Text("Подключено")
+                        if device.isConnected, manager.isConnected {
+                            Text("Connected")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(.green)
                         } else {
-                            Button("Подключить") {
+                            // Audio may be connected while the SPP control channel is
+                            // not; keep the connect action available in that case.
+                            Button("Connect") {
                                 let model = BudsModel.detect(from: device.name) ?? selectedModel
                                 Defaults[.budsSavedModelRaw] = model.rawValue
                                 if !manager.connectToPairedDevice(address: device.address, model: model) {
@@ -253,7 +256,7 @@ struct BudsSettingsView: View {
                             Text(device.name)
                                 .font(.system(size: 12, weight: .medium))
                             Spacer()
-                            Button("Подключить") {
+                            Button("Connect") {
                                 let model = BudsModel.detect(from: device.name) ?? selectedModel
                                 Defaults[.budsSavedModelRaw] = model.rawValue
                                 manager.connect(to: device, model: model)
@@ -586,10 +589,24 @@ struct BudsSettingsView: View {
                     }
                 }
                 Spacer()
-                Button(manager.isFindingBuds ? "Остановить" : "Включить звук") {
-                    manager.findMyBuds(start: !manager.isFindingBuds)
+                Button(manager.isFindingBuds ? String(localized: "Stop") : (confirmFindInEar ? String(localized: "In ears? Click again") : String(localized: "Play sound"))) {
+                    if manager.isFindingBuds {
+                        confirmFindInEar = false
+                        manager.findMyBuds(start: false)
+                    } else if (status.isLeftWearing || status.isRightWearing), !confirmFindInEar {
+                        // The earbuds are in someone's ears: require a second click,
+                        // matching the compact player card.
+                        confirmFindInEar = true
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .seconds(3))
+                            confirmFindInEar = false
+                        }
+                    } else {
+                        confirmFindInEar = false
+                        manager.findMyBuds(start: true)
+                    }
                 }
-                .tint(manager.isFindingBuds ? .red : .accentColor)
+                .tint(manager.isFindingBuds ? .red : (confirmFindInEar ? .orange : .accentColor))
             }
 
             if manager.isFindingBuds {

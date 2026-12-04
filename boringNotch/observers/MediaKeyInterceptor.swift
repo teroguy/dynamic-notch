@@ -10,7 +10,7 @@ import ApplicationServices
 import Defaults
 import AVFoundation
 
-private let kSystemDefinedEventType = CGEventType(rawValue: 14)!
+private let kSystemDefinedEventType = CGEventType(rawValue: 14) ?? .null
 
 final class MediaKeyInterceptor {
     static let shared = MediaKeyInterceptor()
@@ -27,8 +27,14 @@ final class MediaKeyInterceptor {
     
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
+    /// Guards the async `start()` path: a second concurrent call would otherwise
+    /// pass the `eventTap == nil` check and leak a duplicate HID tap.
+    private var isStarting = false
     private let step: Float = 1.0 / 16.0
     private var audioPlayer: AVAudioPlayer?
+    /// Cached NSGlobalDomain value; reading persistentDomain on every keypress did
+    /// disk/CFPreferences work inside the event-tap callback.
+    private var cachedFeedbackSoundEnabled: Bool?
     
     private init() {}
     
@@ -47,13 +53,16 @@ final class MediaKeyInterceptor {
     var isEventTapActive: Bool { eventTap != nil }
 
     func start(promptIfNeeded: Bool = false) async {
-        guard eventTap == nil else { return }
+        guard eventTap == nil, !isStarting else { return }
 
         // Ensure HUD replacement is enabled
         guard Defaults[.hudReplacement] else {
             stop()
             return
         }
+
+        isStarting = true
+        defer { isStarting = false }
 
         let mask = CGEventMask(1 << kSystemDefinedEventType.rawValue)
         let tap = CGEvent.tapCreate(
@@ -83,6 +92,8 @@ final class MediaKeyInterceptor {
             print("⚠️ [MediaKeyInterceptor] Event tap creation failed, checking authorization")
             if promptIfNeeded {
                 _ = await ensureAccessibilityAuthorization(promptIfNeeded: true)
+                // A concurrent `start()` may have succeeded while we were prompting.
+                guard eventTap == nil, Defaults[.hudReplacement] else { return }
             }
         }
     }
@@ -188,8 +199,11 @@ final class MediaKeyInterceptor {
     }
 
     private func playFeedbackSound() {
-        guard let feedback = UserDefaults.standard.persistentDomain(forName: "NSGlobalDomain")?["com.apple.sound.beep.feedback"] as? Int,
-              feedback == 1 else { return }
+        if cachedFeedbackSoundEnabled == nil {
+            cachedFeedbackSoundEnabled = (UserDefaults.standard
+                .persistentDomain(forName: "NSGlobalDomain")?["com.apple.sound.beep.feedback"] as? Int) == 1
+        }
+        guard cachedFeedbackSoundEnabled == true else { return }
 
         prepareAudioPlayerIfNeeded()
         guard let player = audioPlayer else {
@@ -283,6 +297,9 @@ final class MediaKeyInterceptor {
         }
         
         guard let url = URL(string: urlString) else { return }
-        NSWorkspace.shared.open(url)
+        // Never block the event-tap callback on LaunchServices.
+        DispatchQueue.main.async {
+            NSWorkspace.shared.open(url)
+        }
     }
 }

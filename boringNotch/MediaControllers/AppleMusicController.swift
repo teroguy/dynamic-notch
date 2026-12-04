@@ -9,7 +9,8 @@ import Foundation
 import Combine
 import SwiftUI
 
-class AppleMusicController: MediaControllerProtocol {
+@MainActor
+final class AppleMusicController: MediaControllerProtocol {
     // MARK: - Properties
     @Published private var playbackState: PlaybackState = PlaybackState(
         bundleIdentifier: "com.apple.Music",
@@ -41,12 +42,14 @@ class AppleMusicController: MediaControllerProtocol {
     }
     
     private func setupPlaybackStateChangeObserver() {
-        notificationTask = Task { @Sendable [weak self] in
+        // Inherits main-actor isolation: playbackState is only ever written on main.
+        notificationTask = Task { [weak self] in
             let notifications = DistributedNotificationCenter.default().notifications(
                 named: NSNotification.Name("com.apple.Music.playerInfo")
             )
-            
+
             for await _ in notifications {
+                guard !Task.isCancelled else { return }
                 await self?.updatePlaybackInfo()
             }
         }

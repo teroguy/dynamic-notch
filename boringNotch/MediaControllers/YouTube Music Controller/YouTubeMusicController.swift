@@ -10,8 +10,10 @@ import Foundation
 import Combine
 import SwiftUI
 
-// State flows through async tasks and the web-socket callbacks; the instance is shared.
-final class YouTubeMusicController: MediaControllerProtocol, @unchecked Sendable {
+/// State flows through async tasks and the web-socket callbacks, but every mutation is
+/// main-actor isolated, so the class is implicitly `Sendable`.
+@MainActor
+final class YouTubeMusicController: MediaControllerProtocol {
     // MARK: - Published Properties
     @Published var playbackState = PlaybackState(
         bundleIdentifier: YouTubeMusicConfiguration.default.bundleIdentifier
@@ -50,8 +52,9 @@ final class YouTubeMusicController: MediaControllerProtocol, @unchecked Sendable
     private let authManager: YouTubeMusicAuthManager
     private var webSocketClient: YouTubeMusicWebSocketClient?
     
-    private var updateTimer: Timer?
+    private var periodicUpdateTask: Task<Void, Never>?
     private var appStateObserver: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
     private var reconnectDelay: TimeInterval = 1.0
     
     // MARK: - Initialization
@@ -61,9 +64,41 @@ final class YouTubeMusicController: MediaControllerProtocol, @unchecked Sendable
         self.authManager = YouTubeMusicAuthManager(httpClient: httpClient)
         
         setupAppStateObserver()
-        
+
         Task {
             await initializeIfAppActive()
+        }
+    }
+
+    deinit {
+        // Cancel every long-lived task; otherwise the workspace notification loops
+        // keep the controller (and the WebSocket) alive after it is replaced.
+        appStateObserver?.cancel()
+        artworkFetchTask?.cancel()
+        reconnectTask?.cancel()
+        // A Task is cancellable from any thread, unlike `Timer.invalidate()` which must
+        // run on the run loop where the timer was scheduled.
+        periodicUpdateTask?.cancel()
+        if let client = webSocketClient {
+            Task { await client.disconnect() }
+        }
+    }
+
+    /// Called by `MusicManager` before the controller is dropped so the WebSocket and
+    /// timers are torn down deterministically instead of waiting for `deinit`.
+    func destroy() {
+        appStateObserver?.cancel()
+        appStateObserver = nil
+        artworkFetchTask?.cancel()
+        artworkFetchTask = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        periodicUpdateTask?.cancel()
+        periodicUpdateTask = nil
+        let client = webSocketClient
+        webSocketClient = nil
+        if let client {
+            Task { await client.disconnect() }
         }
     }
     
@@ -98,7 +133,7 @@ final class YouTubeMusicController: MediaControllerProtocol, @unchecked Sendable
     func toggleShuffle() async { await sendCommand(endpoint: "/shuffle", method: "POST") }
     func toggleRepeat() async { await sendCommand(endpoint: "/switch-repeat", method: "POST") }
 
-    nonisolated func isActive() -> Bool {
+    func isActive() -> Bool {
         NSWorkspace.shared.runningApplications.contains {
             $0.bundleIdentifier == configuration.bundleIdentifier
         }
@@ -186,15 +221,14 @@ final class YouTubeMusicController: MediaControllerProtocol, @unchecked Sendable
         
         // Keep appStateObserver alive: it is the only listener that notices this app being
         // relaunched. It is cancelled in deinit only.
-        Task { @MainActor in
-            stopPeriodicUpdates()
+        stopPeriodicUpdates()
+
+        let client = webSocketClient
+        webSocketClient = nil
+        if let client {
+            Task { await client.disconnect() }
         }
-        
-        Task {
-            await webSocketClient?.disconnect()
-            webSocketClient = nil
-        }
-        
+
         resetPlaybackState()
     }
     
@@ -311,29 +345,39 @@ final class YouTubeMusicController: MediaControllerProtocol, @unchecked Sendable
     }
     
     private func scheduleReconnect() async {
-        try? await Task.sleep(for: .seconds(reconnectDelay))
+        reconnectTask?.cancel()
+        let delay = reconnectDelay
         reconnectDelay = min(reconnectDelay * 2, configuration.reconnectDelay.upperBound)
-        
-        if isActive() {
-            await initializeIfAppActive()
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, self.isActive() else { return }
+            await self.initializeIfAppActive()
         }
     }
-    
+
     private func startPeriodicUpdates() async {
         guard isActive() && webSocketClient == nil else { return }
-        
+
+        // A cancellable Task loop instead of `Timer.scheduledTimer`: it does not depend
+        // on a running run loop and can be cancelled safely from `deinit`/`destroy`.
         stopPeriodicUpdates()
-        
-        updateTimer = Timer.scheduledTimer(withTimeInterval: configuration.updateInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                await self?.updatePlaybackInfo()
+        let interval = configuration.updateInterval
+        periodicUpdateTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(interval))
+                } catch {
+                    return
+                }
+                guard let self, !Task.isCancelled else { return }
+                await self.updatePlaybackInfo()
             }
         }
     }
-    
+
     private func stopPeriodicUpdates() {
-        updateTimer?.invalidate()
-        updateTimer = nil
+        periodicUpdateTask?.cancel()
+        periodicUpdateTask = nil
     }
 
     func pollPlaybackState() async {
@@ -444,13 +488,17 @@ final class YouTubeMusicController: MediaControllerProtocol, @unchecked Sendable
 
             if let artworkURL = response.imageSrc,
                let url = URL(string: artworkURL) {
-                artworkFetchTask = Task {
+                let expectedTitle = newState.title
+                let expectedArtist = newState.artist
+                artworkFetchTask = Task { [weak self] in
                     do {
                         let data = try await ImageService.shared.fetchImageData(from: url)
-                        await MainActor.run { [weak self] in
-                            self?.playbackState.artwork = data
-
-                        }
+                        try Task.checkCancellation()
+                        guard let self else { return }
+                        // Drop artwork for a track that has already changed.
+                        guard self.playbackState.title == expectedTitle,
+                              self.playbackState.artist == expectedArtist else { return }
+                        self.playbackState.artwork = data
                     } catch { /* ignore */ }
                 }
             }

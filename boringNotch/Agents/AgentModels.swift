@@ -261,6 +261,16 @@ public class AgentPendingConnection {
     }
 }
 
+// MARK: - Queued Permission Request
+public struct PendingAgentRequest {
+    public let permission: AgentPermissionRequest
+    public let connection: AgentPendingConnection
+    public let hookEventName: String
+    public let rawToolInput: [String: Any]?
+    public let status: AgentSessionStatus
+    public let currentTool: String
+}
+
 // MARK: - Agent Session
 public class AgentSession: Identifiable, ObservableObject, Equatable {
     public static func == (lhs: AgentSession, rhs: AgentSession) -> Bool {
@@ -286,6 +296,8 @@ public class AgentSession: Identifiable, ObservableObject, Equatable {
     /// so the reply uses the matching Claude Code output schema.
     public var pendingHookEventName: String?
     public var rawToolInput: [String: Any]?
+    /// FIFO queue for concurrent blocking requests in the same session.
+    public var pendingRequestQueue: [PendingAgentRequest] = []
 
     public init(
         id: String,
@@ -299,12 +311,37 @@ public class AgentSession: Identifiable, ObservableObject, Equatable {
         self.agentType = agentType
         self.cwd = cwd
         self.projectName = AgentSession.extractProjectName(from: cwd)
-        self.gitBranch = AgentSession.detectGitBranch(for: cwd)
+        self.gitBranch = nil
         self.status = status
         self.lastPrompt = lastPrompt
         self.terminalAppName = terminalAppName
         self.startedAt = Date()
         self.updatedAt = Date()
+        refreshGitBranchAsync()
+    }
+
+    public func closeAllPendingConnections() {
+        pendingConnection?.closeConnection()
+        pendingConnection = nil
+        for queued in pendingRequestQueue {
+            queued.connection.closeConnection()
+        }
+        pendingRequestQueue.removeAll()
+    }
+
+    public func refreshGitBranchAsync() {
+        let path = cwd
+        guard !path.isEmpty else {
+            gitBranch = nil
+            return
+        }
+        Task { @MainActor [weak self] in
+            let branch = await Task.detached(priority: .utility) {
+                AgentSession.detectGitBranch(for: path)
+            }.value
+            guard let self, self.cwd == path else { return }
+            self.gitBranch = branch
+        }
     }
 
     public static func extractProjectName(from path: String) -> String {

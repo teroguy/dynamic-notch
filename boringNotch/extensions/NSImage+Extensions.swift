@@ -24,11 +24,13 @@ extension NSImage {
                 }
                 return
             }
-            
-            let width = cgImage.width
-            let height = cgImage.height
+
+            // Draw into a fixed 32×32 bitmap: a 3000×3000 cover used to allocate a
+            // ~36 MB RGBA context and iterate 9M pixels on the CPU for one colour.
+            let width = 32
+            let height = 32
             let totalPixels = width * height
-            
+
             guard let context = CGContext(data: nil,
                                           width: width,
                                           height: height,
@@ -41,7 +43,8 @@ extension NSImage {
                 }
                 return
             }
-            
+
+            context.interpolationQuality = .medium
             context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
             
             guard let data = context.data else {
@@ -102,37 +105,7 @@ extension NSImage {
                 completion(finalColor)
             }
         }
-        
-    }
-    
-    func getBrightness() -> CGFloat {
-        guard let cgImage = self.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            return 0
-        }
-        
-        let inputImage = CIImage(cgImage: cgImage)
-        
-        let filter = CIFilter.areaAverage()
-        filter.inputImage = inputImage
-        filter.extent = inputImage.extent
-        
-        guard let outputImage = filter.outputImage else {
-            return 0
-        }
-        
-        let context = CIContext(options: nil)
-        
-        var bitmap = [UInt8](repeating: 0, count: 4)
-        context.render(outputImage,
-                       toBitmap: &bitmap,
-                       rowBytes: 4,
-                       bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                       format: .RGBA8,
-                       colorSpace: CGColorSpaceCreateDeviceRGB())
-        
-        let brightness = (0.2126 * CGFloat(bitmap[0]) + 0.7152 * CGFloat(bitmap[1]) + 0.0722 * CGFloat(bitmap[2])) / 255.0
-        
-        return brightness
+
     }
 }
 

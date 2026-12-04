@@ -70,6 +70,13 @@ public final class AgentServer {
         }
     }
 
+    /// Rolls back the "running" claim and the PID lock after a setup failure;
+    /// otherwise every later `start()` is permanently short-circuited.
+    private func abortStartup() {
+        _isRunning = false
+        releaseProcessLock()
+    }
+
     private func setupSocket() {
         let socketPath = AgentServer.primarySocketPath
         let fallbackPath = AgentServer.fallbackSocketPath
@@ -99,6 +106,7 @@ public final class AgentServer {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
             print("[AgentServer] Failed to create socket: \(errno)")
+            abortStartup()
             return
         }
 
@@ -133,12 +141,14 @@ public final class AgentServer {
         guard bindResult == 0 else {
             print("[AgentServer] Failed to bind to \(bindPath): \(errno)")
             close(fd)
+            abortStartup()
             return
         }
 
         guard listen(fd, 32) == 0 else {
             print("[AgentServer] Failed to listen on socket: \(errno)")
             close(fd)
+            abortStartup()
             return
         }
 
@@ -242,9 +252,17 @@ public final class AgentServer {
     }
 
     private func handleClient(_ clientFd: Int32) {
+        // Sockets accepted from a non-blocking listener on macOS inherit O_NONBLOCK.
+        // Clear it so SO_RCVTIMEO governs reads instead of failing immediately with EAGAIN.
+        let clientFlags = fcntl(clientFd, F_GETFL, 0)
+        if clientFlags != -1 {
+            _ = fcntl(clientFd, F_SETFL, clientFlags & ~O_NONBLOCK)
+        }
+
         // Read client payload
         var buffer = [UInt8](repeating: 0, count: 65536)
         var receivedData = Data()
+        let maxPayload = 1 << 20 // 1 MiB
 
         // Set read timeout of 10s
         var tv = timeval(tv_sec: 10, tv_usec: 0)
@@ -254,11 +272,20 @@ public final class AgentServer {
             let bytesRead = read(clientFd, &buffer, buffer.count)
             if bytesRead > 0 {
                 receivedData.append(buffer, count: bytesRead)
-                // If payload is a complete JSON or ends with newline, attempt parse
-                if let _ = try? JSONSerialization.jsonObject(with: receivedData) {
+                // Never let a misbehaving client grow this buffer without bound.
+                guard receivedData.count <= maxPayload else {
+                    print("[AgentServer] Dropping oversized client payload")
+                    close(clientFd)
+                    return
+                }
+                // Frame on a newline; only parse when the payload looks complete so
+                // every partial read is not re-parsed from scratch.
+                if receivedData.last == UInt8(ascii: "\n") {
                     break
                 }
-                if receivedData.last == UInt8(ascii: "\n") {
+                if let last = receivedData.last,
+                   last == UInt8(ascii: "}") || last == UInt8(ascii: "]"),
+                   (try? JSONSerialization.jsonObject(with: receivedData)) != nil {
                     break
                 }
             } else if bytesRead == 0 {
@@ -266,7 +293,7 @@ public final class AgentServer {
             } else {
                 if errno == EAGAIN || errno == EWOULDBLOCK {
                     // Try parsing what we have
-                    if let _ = try? JSONSerialization.jsonObject(with: receivedData) {
+                    if (try? JSONSerialization.jsonObject(with: receivedData)) != nil {
                         break
                     }
                 }

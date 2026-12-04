@@ -49,8 +49,6 @@ class BoringViewCoordinator: ObservableObject {
     /// so switching tabs on one screen no longer changes the others.
     @Published private var perScreenViews: [String: NotchViews] = [:]
     @Published var helloAnimationRunning: Bool = false
-    private var sneakPeekDispatch: DispatchWorkItem?
-    private var expandingViewDispatch: DispatchWorkItem?
     private var hudEnableTask: Task<Void, Never>?
 
     /// Tab shown on the given screen (falls back to the shared selection).
@@ -99,7 +97,6 @@ class BoringViewCoordinator: ObservableObject {
 
     @Published var selectedScreenUUID: String = NSScreen.main?.displayUUID ?? ""
 
-    @Published var optionKeyPressed: Bool = true
     private var accessibilityObserver: Any?
     private var hudReplacementCancellable: AnyCancellable?
     private var defaultsChangeCancellables: Set<AnyCancellable> = []
@@ -147,8 +144,11 @@ class BoringViewCoordinator: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &defaultsChangeCancellables)
 
-        // Observe changes to hudReplacement
+        // Observe changes to hudReplacement. Drop the publisher's initial value: the
+        // launch-time `start(promptIfNeeded: false)` below already handles it, and
+        // reacting to the initial emission raced a second tap creation at launch.
         hudReplacementCancellable = Defaults.publisher(.hudReplacement)
+            .dropFirst()
             .sink { [weak self] change in
                 Task { @MainActor in
                     guard let self = self else { return }
@@ -173,6 +173,12 @@ class BoringViewCoordinator: ObservableObject {
             if Defaults[.hudReplacement] {
                 await MediaKeyInterceptor.shared.start(promptIfNeeded: false)
             }
+        }
+    }
+
+    deinit {
+        if let accessibilityObserver {
+            NotificationCenter.default.removeObserver(accessibilityObserver)
         }
     }
     
@@ -261,9 +267,5 @@ class BoringViewCoordinator: ObservableObject {
                 expandingViewTask?.cancel()
             }
         }
-    }
-    
-    func showEmpty() {
-        currentView = .home
     }
 }

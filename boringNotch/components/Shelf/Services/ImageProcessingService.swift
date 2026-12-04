@@ -248,14 +248,16 @@ final class ImageProcessingService {
         
         let pdfDocument = PDFDocument()
         
-        for (index, url) in imageURLs.enumerated() {
+        for url in imageURLs {
             guard let image = NSImage(contentsOf: url) else {
                 continue
             }
-            
+
             let pdfPage = PDFPage(image: image)
             if let page = pdfPage {
-                pdfDocument.insert(page, at: index)
+                // `index` is the source array position; unreadable images are skipped,
+                // so appending at pageCount avoids an out-of-range NSRangeException.
+                pdfDocument.insert(page, at: pdfDocument.pageCount)
             }
         }
         

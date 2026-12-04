@@ -11,6 +11,11 @@ import Defaults
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct ExcludedAppInfo {
+    let name: String
+    let icon: NSImage?
+}
+
 struct MouseSettingsView: View {
     @Default(.mouseInvertScrollVertical) private var invertVertical
     @Default(.mouseInvertScrollHorizontal) private var invertHorizontal
@@ -25,6 +30,9 @@ struct MouseSettingsView: View {
     @Default(.mouseExcludedApps) private var excludedApps
 
     @State private var accessibilityAuthorized = AXIsProcessTrusted()
+    /// Resolved names/icons, filled on appear and when the list changes. Resolving them
+    /// in `body` performed `NSWorkspace`/`Bundle`/`FileManager` work on every redraw.
+    @State private var appInfoCache: [String: ExcludedAppInfo] = [:]
 
     var body: some View {
         Form {
@@ -153,7 +161,11 @@ struct MouseSettingsView: View {
         .navigationTitle("Мышь")
         .onAppear {
             accessibilityAuthorized = AXIsProcessTrusted()
+            refreshAppInfoCache()
             XPCHelperClient.shared.startMonitoringAccessibilityAuthorization()
+        }
+        .onChange(of: excludedApps) { _, _ in
+            refreshAppInfoCache()
         }
         .onDisappear {
             XPCHelperClient.shared.stopMonitoringAccessibilityAuthorization()
@@ -202,7 +214,7 @@ struct MouseSettingsView: View {
     }
 
     private func excludedAppRow(identifier: String) -> some View {
-        let info = resolveAppInfo(for: identifier)
+        let info = appInfoCache[identifier] ?? ExcludedAppInfo(name: identifier, icon: nil)
         return HStack(spacing: 10) {
             if let icon = info.icon {
                 Image(nsImage: icon)
@@ -233,6 +245,15 @@ struct MouseSettingsView: View {
             .help("Удалить из исключений")
         }
         .padding(.vertical, 2)
+    }
+
+    private func refreshAppInfoCache() {
+        var cache: [String: ExcludedAppInfo] = [:]
+        for identifier in excludedApps {
+            let resolved = resolveAppInfo(for: identifier)
+            cache[identifier] = ExcludedAppInfo(name: resolved.name, icon: resolved.icon)
+        }
+        appInfoCache = cache
     }
 
     private func resolveAppInfo(for identifier: String) -> (name: String, icon: NSImage?) {

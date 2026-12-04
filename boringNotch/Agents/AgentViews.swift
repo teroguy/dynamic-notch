@@ -445,6 +445,7 @@ public struct AgentQuestionCardView: View {
 
     @State private var customAnswer: String = ""
     @State private var showCustomField: Bool = false
+    @State private var customTargetQuestionId: String?
     /// Answers collected for every question, keyed by `AgentQuestion.id`. With more
     /// than one question (or a multi-select question) they are submitted together.
     @State private var answers: [String: String] = [:]
@@ -453,6 +454,13 @@ public struct AgentQuestionCardView: View {
     @FocusState private var isFieldFocused: Bool
 
     private var questions: [AgentQuestion] { request.questions ?? [] }
+
+    private var customTargetQuestion: AgentQuestion? {
+        if let id = customTargetQuestionId, let match = questions.first(where: { $0.id == id }) {
+            return match
+        }
+        return questions.first(where: { (answers[$0.id] ?? "").isEmpty }) ?? questions.first
+    }
 
     /// A single simple question can be answered with one click; anything richer gets
     /// an explicit submit so no follow-up question is ever discarded.
@@ -483,12 +491,12 @@ public struct AgentQuestionCardView: View {
             return
         }
 
-        if let firstUnanswered = questions.first(where: { (answers[$0.id] ?? "").isEmpty })
-            ?? questions.first {
-            answers[firstUnanswered.id] = value
+        if let target = customTargetQuestion {
+            answers[target.id] = value
         }
         let ready = allAnswered
         customAnswer = ""
+        customTargetQuestionId = nil
         showCustomField = false
         isFieldFocused = false
 
@@ -507,7 +515,7 @@ public struct AgentQuestionCardView: View {
         for question in questions {
             guard let answer = answers[question.id], !answer.isEmpty else { continue }
             answersMap[question.question] = answer
-            if !question.header.isEmpty {
+            if session.agentType != .antigravity, !question.header.isEmpty {
                 answersMap[question.header] = answer
             }
         }
@@ -559,7 +567,7 @@ public struct AgentQuestionCardView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "paperplane.fill")
                             .font(.system(size: 9, weight: .bold))
-                        Text("Отправить")
+                        Text("Submit Answer")
                             .font(.system(size: 10, weight: .bold))
                     }
                     .foregroundColor(.white)
@@ -575,33 +583,42 @@ public struct AgentQuestionCardView: View {
 
             // Custom Answer Input Toggle
             if showCustomField {
-                HStack(spacing: 6) {
-                    TextField("Type custom answer...", text: $customAnswer)
-                        .textFieldStyle(PlainTextFieldStyle())
-                        .font(.system(size: 11))
-                        .padding(6)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.6)))
-                        .foregroundColor(.white)
-                        .focused($isFieldFocused)
-                        .onSubmit {
-                            submitCustom()
-                        }
-                        .onTapGesture {
-                            NSApp.activate(ignoringOtherApps: true)
-                            isFieldFocused = true
-                        }
-
-                    Button(action: {
-                        submitCustom()
-                    }) {
-                        Text("Отправить")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(Color.purple))
+                VStack(alignment: .leading, spacing: 4) {
+                    if questions.count > 1, let target = customTargetQuestion {
+                        let label = target.header.isEmpty ? target.question : target.header
+                        Text("Answering: \(label)")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundColor(.purple.opacity(0.9))
+                            .lineLimit(1)
                     }
-                    .buttonStyle(PlainButtonStyle())
+                    HStack(spacing: 6) {
+                        TextField("Type custom answer...", text: $customAnswer)
+                            .textFieldStyle(PlainTextFieldStyle())
+                            .font(.system(size: 11))
+                            .padding(6)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.6)))
+                            .foregroundColor(.white)
+                            .focused($isFieldFocused)
+                            .onSubmit {
+                                submitCustom()
+                            }
+                            .onTapGesture {
+                                NSApp.activate(ignoringOtherApps: true)
+                                isFieldFocused = true
+                            }
+
+                        Button(action: {
+                            submitCustom()
+                        }) {
+                            Text("Submit Answer")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(Color.purple))
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
                 }
                 .onAppear {
                     NSApp.activate(ignoringOtherApps: true)
@@ -609,11 +626,12 @@ public struct AgentQuestionCardView: View {
                         isFieldFocused = true
                     }
                 }
-            } else {
+            } else if questions.count <= 1 {
                 Button(action: {
+                    customTargetQuestionId = questions.first?.id
                     showCustomField = true
                 }) {
-                    Text("+ Ввести свой ответ")
+                    Text("+ Add custom answer")
                         .font(.system(size: 10))
                         .foregroundColor(.gray)
                 }
@@ -710,6 +728,26 @@ public struct AgentQuestionCardView: View {
                     }
                     .buttonStyle(PlainButtonStyle())
                 }
+            }
+
+            if questions.count > 1 {
+                if let currentAnswer = answers[q.id],
+                   !currentAnswer.isEmpty,
+                   !q.options.contains(where: { $0.label == currentAnswer }) {
+                    Text("Your answer: \(currentAnswer)")
+                        .font(.system(size: 10))
+                        .foregroundColor(.green)
+                        .lineLimit(2)
+                }
+                Button(action: {
+                    customTargetQuestionId = q.id
+                    showCustomField = true
+                }) {
+                    Text("+ Add custom answer")
+                        .font(.system(size: 10))
+                        .foregroundColor(.gray)
+                }
+                .buttonStyle(PlainButtonStyle())
             }
         }
     }

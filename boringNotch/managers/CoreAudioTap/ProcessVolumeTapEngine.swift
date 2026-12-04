@@ -22,127 +22,6 @@ import Accelerate
 import CoreAudio
 import Foundation
 
-// MARK: - Realtime mixer
-
-/// Frame copying/scaling for the tap IOProc. All functions are allocation-free.
-enum TapMixerRender {
-    @inline(__always)
-    static func silence(_ buffers: UnsafeMutableAudioBufferListPointer) {
-        for buffer in buffers {
-            guard let data = buffer.mData, buffer.mDataByteSize > 0 else { continue }
-            memset(data, 0, Int(buffer.mDataByteSize))
-        }
-    }
-
-    /// Scales the tapped stereo (or mono) stream by `gain` and writes it into the
-    /// aggregate device's output buffers. The tap buffer is located by channel count
-    /// and searched from the end: devices with built-in mics expose mic input buffers
-    /// before the tap buffers.
-    @inline(__always)
-    static func applyGain(
-        input: UnsafePointer<AudioBufferList>?,
-        output: UnsafeMutablePointer<AudioBufferList>?,
-        gain: Float,
-        tapChannels: UInt32
-    ) {
-        guard let output else { return }
-        let outBuffers = UnsafeMutableAudioBufferListPointer(output)
-        // HAL buffers may contain stale frames from a previous cycle: always zero first.
-        silence(outBuffers)
-
-        guard let input, tapChannels > 0 else { return }
-        let inBuffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
-        guard let tapIndex = inBuffers.lastIndex(where: {
-            $0.mNumberChannels == tapChannels && $0.mData != nil
-        }) else { return }
-
-        let tapBuffer = inBuffers[tapIndex]
-        guard let source = tapBuffer.mData?.assumingMemoryBound(to: Float.self) else { return }
-        let channels = Int(tapChannels)
-        let sourceFrames = Int(tapBuffer.mDataByteSize) / (MemoryLayout<Float>.size * channels)
-        guard sourceFrames > 0 else { return }
-
-        var gain = max(0, min(1, gain))
-
-        // Common case: one interleaved output buffer.
-        if outBuffers.count == 1 {
-            let out = outBuffers[0]
-            guard let destination = out.mData?.assumingMemoryBound(to: Float.self) else { return }
-            let outChannels = max(1, Int(out.mNumberChannels))
-            let availableFrames = Int(out.mDataByteSize) / (MemoryLayout<Float>.size * outChannels)
-            let frames = min(sourceFrames, availableFrames)
-
-            if outChannels == channels {
-                vDSP_vsmul(source, 1, &gain, destination, 1, vDSP_Length(frames * channels))
-            } else if outChannels == 1 {
-                if channels == 1 {
-                    vDSP_vsmul(source, 1, &gain, destination, 1, vDSP_Length(frames))
-                } else {
-                    for frame in 0..<frames {
-                        var sum: Float = 0
-                        for channel in 0..<channels {
-                            sum += source[frame * channels + channel]
-                        }
-                        destination[frame] = (sum / Float(channels)) * gain
-                    }
-                }
-            } else {
-                let copiedChannels = min(outChannels, channels)
-                for frame in 0..<frames {
-                    for channel in 0..<copiedChannels {
-                        destination[frame * outChannels + channel] =
-                            source[frame * channels + channel] * gain
-                    }
-                }
-            }
-            return
-        }
-
-        // Non-interleaved output: one buffer per channel.
-        if outBuffers.count == channels, outBuffers.allSatisfy({ $0.mNumberChannels == 1 }) {
-            for channel in 0..<channels {
-                guard let destination = outBuffers[channel].mData?
-                    .assumingMemoryBound(to: Float.self) else { continue }
-                let availableFrames =
-                    Int(outBuffers[channel].mDataByteSize) / MemoryLayout<Float>.size
-                let frames = min(sourceFrames, availableFrames)
-                vDSP_vsmul(
-                    source + channel,
-                    vDSP_Stride(channels),
-                    &gain,
-                    destination,
-                    1,
-                    vDSP_Length(frames)
-                )
-            }
-            return
-        }
-
-        // Fallback: walk buffers sequentially and map channels best-effort.
-        var outputChannelOffset = 0
-        for buffer in outBuffers {
-            let bufferChannels = max(1, Int(buffer.mNumberChannels))
-            guard let destination = buffer.mData?.assumingMemoryBound(to: Float.self) else {
-                outputChannelOffset += bufferChannels
-                continue
-            }
-            let availableFrames =
-                Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * bufferChannels)
-            let frames = min(sourceFrames, availableFrames)
-            for frame in 0..<frames {
-                for channel in 0..<bufferChannels {
-                    let sourceChannel = outputChannelOffset + channel
-                    if sourceChannel < channels {
-                        destination[frame * bufferChannels + channel] =
-                            source[frame * channels + sourceChannel] * gain
-                    }
-                }
-            }
-            outputChannelOffset += bufferChannels
-        }
-    }
-}
-
 // MARK: - Atomic gain
 
 /// Lock-free gain shared with the realtime IOProc.
@@ -155,12 +34,16 @@ final class AtomicGain: @unchecked Sendable {
             byteCount: MemoryLayout<UInt64>.size,
             alignment: MemoryLayout<UInt64>.alignment
         )
-        BNAtomicFloatStore(storage, value)
+        BNAtomicFloatInit(storage, value)
     }
 
     deinit {
         storage.deallocate()
     }
+
+    /// Raw pointer captured by the realtime IOProc. The IOProc must not touch the
+    /// `AtomicGain` object itself (ARC retain/release on the audio thread).
+    var rawStorage: UnsafeMutableRawPointer { storage }
 
     var value: Float {
         get { BNAtomicFloatLoad(storage) }
@@ -169,6 +52,19 @@ final class AtomicGain: @unchecked Sendable {
 }
 
 // MARK: - Engine
+
+/// Serial queues shared by every tap engine. Declared outside the `@MainActor`
+/// engine type so `deinit` (nonisolated) and teardown jobs can use them.
+private enum TapQueues {
+    static let invalidation = DispatchQueue(
+        label: "com.theboringteam.boringnotch.process-tap.invalidation",
+        qos: .utility
+    )
+    static let teardown = DispatchQueue(
+        label: "com.theboringteam.boringnotch.process-tap.teardown",
+        qos: .userInitiated
+    )
+}
 
 /// One private tap + aggregate device for a single application bundle.
 /// Owned and mutated from the main actor; the realtime IOProc only touches `AtomicGain`.
@@ -185,17 +81,13 @@ final class ProcessVolumeTapEngine {
     /// Called on the main thread when the tap format or aggregate sample rate changes.
     var onInvalidated: (() -> Void)?
 
-    private let invalidationListenerQueue = DispatchQueue(
-        label: "com.theboringteam.boringnotch.process-tap.invalidation",
-        qos: .utility
-    )
+    /// Shared across every engine instance: a per-engine queue allowed two teardowns
+    /// for the same bundle to run concurrently and race tap creation.
     private var tapFormatListener: AudioObjectPropertyListenerBlock?
     private var sampleRateListener: AudioObjectPropertyListenerBlock?
 
-    private let teardownQueue = DispatchQueue(
-        label: "com.theboringteam.boringnotch.process-tap.teardown",
-        qos: .userInitiated
-    )
+    private let invalidationListenerQueue = TapQueues.invalidation
+    private let teardownQueue = TapQueues.teardown
 
     init(bundleID: String, initialVolume: Float) {
         self.bundleID = bundleID
@@ -238,9 +130,21 @@ final class ProcessVolumeTapEngine {
         }
 
         var streamFormat = AudioStreamBasicDescription()
-        if CoreAudioProperty.get(tap, kAudioTapPropertyFormat, into: &streamFormat) == noErr,
-           streamFormat.mChannelsPerFrame > 0 {
+        if CoreAudioProperty.get(tap, kAudioTapPropertyFormat, into: &streamFormat) == noErr {
+            // The realtime mixer handles Float32 linear PCM only. Refuse anything else
+            // instead of interpreting (for example) 16-bit or non-PCM frames as Floats.
+            let isFloatPCM = streamFormat.mFormatID == kAudioFormatLinearPCM
+                && (streamFormat.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+                && streamFormat.mBitsPerChannel == 32
+            guard isFloatPCM, streamFormat.mChannelsPerFrame > 0 else {
+                print("[ProcessVolumeTap] unsupported tap format for \(bundleID)")
+                AudioHardwareDestroyProcessTap(tap)
+                return kAudioHardwareUnsupportedOperationError
+            }
             tapChannels = streamFormat.mChannelsPerFrame
+        } else {
+            AudioHardwareDestroyProcessTap(tap)
+            return kAudioHardwareUnsupportedOperationError
         }
 
         let aggregateDescription: [String: Any] = [
@@ -272,15 +176,17 @@ final class ProcessVolumeTapEngine {
             return aggregateStatus
         }
 
-        let gain = self.gain
+        let rawGain = self.gain.rawStorage
         let tapChannels = self.tapChannels
         var process: AudioDeviceIOProcID?
         let ioStatus = AudioDeviceCreateIOProcIDWithBlock(&process, aggregate, nil) {
             _, inInputData, _, outOutputData, _ in
+            // Only the raw atomic storage is captured: no Swift object is retained or
+            // released on the realtime thread.
             TapMixerRender.applyGain(
                 input: inInputData,
                 output: outOutputData,
-                gain: gain.value,
+                gain: BNAtomicFloatLoad(rawGain),
                 tapChannels: tapChannels
             )
         }
@@ -376,6 +282,27 @@ final class ProcessVolumeTapEngine {
         } else {
             teardownQueue.async { job.perform() }
         }
+    }
+
+    deinit {
+        // Safety net: an engine released without `destroy()` must still release its
+        // tap, aggregate device and IOProc. The job holds everything it needs, so it
+        // can run after `self` is deallocated.
+        let aggregateDeviceID = aggregateDeviceID
+        let tapID = tapID
+        guard aggregateDeviceID != kAudioObjectUnknown || tapID != kAudioObjectUnknown else {
+            return
+        }
+        let job = TeardownJob(
+            aggregateDeviceID: aggregateDeviceID,
+            tapID: tapID,
+            ioProcID: ioProcID,
+            keepsGainAlive: gain,
+            tapFormatListener: tapFormatListener,
+            sampleRateListener: sampleRateListener,
+            listenerQueue: TapQueues.invalidation
+        )
+        TapQueues.teardown.async { job.perform() }
     }
 }
 

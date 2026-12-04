@@ -40,8 +40,9 @@ class AudioSpectrum: NSView {
             barLayer.frame = CGRect(x: xPosition, y: 0, width: barWidth, height: totalHeight)
             barLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
             barLayer.position = CGPoint(x: xPosition + barWidth / 2, y: totalHeight / 2)
+            // The rounded `CGPath` already defines the shape; a square background layer
+            // painted over it would produce visible corners.
             barLayer.fillColor = NSColor.white.cgColor
-            barLayer.backgroundColor = NSColor.white.cgColor
             barLayer.allowsGroupOpacity = false
             barLayer.masksToBounds = true
             let path = NSBezierPath(roundedRect: CGRect(x: 0, y: 0, width: barWidth, height: totalHeight),
@@ -56,7 +57,9 @@ class AudioSpectrum: NSView {
     
     private func startAnimating() {
         guard animationTimer == nil else { return }
-        animationTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
+        // One full asymmetric cycle is duration (0.3) * autoreverses (2) = 0.6 s.
+        // Restarting every 0.3 s used to layer animations on top of each other.
+        animationTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
             self?.updateBars()
         }
     }
@@ -101,6 +104,12 @@ class AudioSpectrum: NSView {
     }
     
     func setPlaying(_ playing: Bool) {
+        if playing == isPlaying {
+            // Repeated state updates must not restart animations, but the first update
+            // can still arrive while the timer is not running yet.
+            if playing && animationTimer == nil { startAnimating() }
+            return
+        }
         isPlaying = playing
         if isPlaying {
             startAnimating()

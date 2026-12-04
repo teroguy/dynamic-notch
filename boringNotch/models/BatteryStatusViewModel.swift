@@ -5,13 +5,16 @@ import IOKit.ps
 import SwiftUI
 
 /// A view model that manages and monitors the battery status of the device
+@MainActor
 class BatteryStatusViewModel: ObservableObject {
 
     private var wasCharging: Bool = false
     private var powerSourceChangedCallback: IOPowerSourceCallbackType?
     private var runLoopSource: Unmanaged<CFRunLoopSource>?
 
-    @ObservedObject var coordinator = BoringViewCoordinator.shared
+    /// Global UI coordinator. A plain reference is enough: this class owns no SwiftUI
+    /// view body, so an `@ObservedObject` wrapper would only fake actor inference.
+    let coordinator = BoringViewCoordinator.shared
 
     @Published private(set) var levelBattery: Float = 0.0
     @Published private(set) var maxCapacity: Float = 0.0
@@ -43,8 +46,12 @@ class BatteryStatusViewModel: ObservableObject {
     /// Sets up the monitor to observe battery events
     private func setupMonitor() {
         managerBatteryId = managerBattery.addObserver { [weak self] event in
-            guard let self = self else { return }
-            self.handleBatteryEvent(event)
+            // The IOKit source is bound to the main run loop, but the observer API does
+            // not express that; hop explicitly so the `@Published` writes are guaranteed
+            // to be main-actor isolated.
+            Task { @MainActor [weak self] in
+                self?.handleBatteryEvent(event)
+            }
         }
     }
 

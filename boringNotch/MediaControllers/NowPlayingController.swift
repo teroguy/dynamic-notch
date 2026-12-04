@@ -9,7 +9,9 @@ import AppKit
 import Combine
 import Foundation
 
+@MainActor
 final class NowPlayingController: ObservableObject, MediaControllerProtocol {
+    private static let isoFormatter = ISO8601DateFormatter()
     func updatePlaybackInfo() async {
         await fetchFavoriteStateIfSupported()
     }
@@ -96,7 +98,9 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         MRMediaRemoteSetRepeatModeFunction = unsafeBitCast(
             MRMediaRemoteSetRepeatModePointer, to: (@convention(c) (Int) -> Void).self)
 
-        Task { await setupNowPlayingObserver() }
+        Task { [weak self] in
+            await self?.setupNowPlayingObserver()
+        }
     }
 
     deinit {
@@ -250,7 +254,9 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         if let elapsedTime = payload.elapsedTime {
             newPlaybackState.currentTime = elapsedTime
         } else if diff {
-            if payload.playing == false {
+            // Only interpolate while playing; a paused player's clock must not advance.
+            let isPlaying = payload.playing ?? self.playbackState.isPlaying
+            if isPlaying {
                 let timeSinceLastUpdate = Date().timeIntervalSince(self.playbackState.lastUpdated)
                 newPlaybackState.currentTime = self.playbackState.currentTime + (self.playbackState.playbackRate * timeSinceLastUpdate)
             } else {
@@ -277,15 +283,22 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         }
 
         if let artworkDataString = payload.artworkData {
-            newPlaybackState.artwork = Data(
-                base64Encoded: artworkDataString.trimmingCharacters(in: .whitespacesAndNewlines)
-            )
-        } else if !diff {
+            // Artwork payloads can be large; decode them off the main actor and only
+            // assign the finished Data back on it.
+            let trimmed = artworkDataString.trimmingCharacters(in: .whitespacesAndNewlines)
+            newPlaybackState.artwork = await Task.detached(priority: .utility) {
+                Data(base64Encoded: trimmed)
+            }.value
+        } else if diff {
+            // A diff update without new artwork refers to the same track: keep what
+            // is displayed instead of flashing the placeholder.
+            newPlaybackState.artwork = self.playbackState.artwork
+        } else {
             newPlaybackState.artwork = nil
         }
 
         if let dateString = payload.timestamp,
-           let date = ISO8601DateFormatter().date(from: dateString) {
+           let date = Self.isoFormatter.date(from: dateString) {
             newPlaybackState.lastUpdated = date
         } else if !diff {
             newPlaybackState.lastUpdated = Date()
@@ -311,11 +324,13 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
     
      private func fetchFavoriteStateIfSupported() async {
          let bundleID = playbackState.bundleIdentifier
-        
+         let expectedTitle = playbackState.title
+         let expectedArtist = playbackState.artist
+
          if bundleID == "com.apple.Music" {
              let runningApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music")
              guard !runningApps.isEmpty else { return }
-             
+
              let script = """
              tell application "Music"
                  try
@@ -326,6 +341,10 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
              end tell
              """
              if let result = try? await AppleScriptHelper.execute(script) {
+                 // The track may have changed while AppleScript ran; never write the
+                 // old track's favorite state onto the new one.
+                 guard self.playbackState.title == expectedTitle,
+                       self.playbackState.artist == expectedArtist else { return }
                  var updated = self.playbackState
                  updated.isFavorite = result.booleanValue
                  self.playbackState = updated
@@ -360,6 +379,7 @@ struct NowPlayingPayload: Codable {
 actor JSONLinesPipeHandler {
     private let pipe: Pipe
     private let fileHandle: FileHandle
+    private let decoder = JSONDecoder()
     private var buffer = ""
     /// In-flight read, kept so `close()` can always resume it instead of leaking the continuation.
     private var pendingContinuation: CheckedContinuation<Data, Error>?
@@ -408,7 +428,7 @@ actor JSONLinesPipeHandler {
             return
         }
         do {
-            let decodedObject = try JSONDecoder().decode(T.self, from: data)
+            let decodedObject = try decoder.decode(T.self, from: data)
             await onLine(decodedObject)
         } catch {
             // Ignore lines that can't be decoded

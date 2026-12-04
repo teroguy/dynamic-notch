@@ -161,9 +161,18 @@ final class MouseScrollService: NSObject {
         }
     }
 
-    /// Removes the tap regardless of preferences (used on termination).
+    /// Removes the tap and every observer/subscription (used on termination).
     func shutdown() {
         removeTap()
+        let centers: [NotificationCenter] = [.default, NSWorkspace.shared.notificationCenter]
+        for observer in lifecycleObservers {
+            for center in centers {
+                center.removeObserver(observer)
+            }
+        }
+        lifecycleObservers.removeAll()
+        cancellables.forEach { $0.cancel() }
+        cancellables.removeAll()
     }
 
     private func installTap() {
@@ -273,7 +282,9 @@ final class MouseScrollService: NSObject {
             if let pid = pid_t(exactly: targetProcessID), pid > 0 { return pid }
             return NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
         }()
-        let windowNumber = NSEvent(cgEvent: event)?.windowNumber ?? 0
+        // Creating an `NSEvent` here is comparatively expensive; only the smooth path
+        // needs the window number, so skip it when smoothing is off.
+        let windowNumber = settings.smoothEnabled ? (NSEvent(cgEvent: event)?.windowNumber ?? 0) : 0
 
         if settings.smoothEnabled, resolvedPID > 0, windowNumber > 0,
            let template = event.copy() {
@@ -549,10 +560,12 @@ final class MouseScrollService: NSObject {
     // MARK: - Glide scheduling
 
     private func startGlideIfNeeded() {
+        // A live scheduler already ticks at the display rate. Re-scanning every screen
+        // on every wheel event only to rediscover the same display is wasted work.
+        if displayLink != nil || frameTimer != nil { return }
+
         let screen = Self.screenWithMouse()
         let displayID = screen.flatMap(Self.displayID(of:))
-        if displayLink != nil, displayID == schedulerDisplayID { return }
-        if frameTimer != nil, displayID == nil { return }
 
         stopFrameScheduler()
         if let screen, let displayID {

@@ -12,7 +12,6 @@ struct BoringHeader: View {
     @EnvironmentObject var vm: BoringViewModel
     @ObservedObject var batteryModel = BatteryStatusViewModel.shared
     @ObservedObject var coordinator = BoringViewCoordinator.shared
-    @ObservedObject var musicManager = MusicManager.shared
 
     @Default(.showBatteryIndicator) var showBatteryIndicator
     @Default(.settingsIconInNotch) var settingsIconInNotch
@@ -41,7 +40,7 @@ struct BoringHeader: View {
             // Center Notch Cutout Mask
             if vm.notchState == .open {
                 Rectangle()
-                    .fill((((vm.screenUUID.flatMap { NSScreen.screen(withUUID: $0) }?.safeAreaInsets.top) ?? 0) > 0) ? .black : .clear)
+                    .fill(vm.hasHardwareNotch ? .black : .clear)
                     .frame(
                         width: max(0, vm.closedNotchSize.width),
                         height: max(0, vm.effectiveClosedNotchHeight)

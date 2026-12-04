@@ -83,7 +83,7 @@ public struct WeatherNotchView: View {
                         isRefreshing = true
                     }
                     Task {
-                        await weatherService.fetchWeather()
+                        await weatherService.fetchWeather(force: true)
                         withAnimation { isRefreshing = false }
                     }
                 }) {
@@ -391,13 +391,25 @@ public struct WeatherNotchView: View {
                     .padding(.horizontal, 12)
             }
 
-            Button("Повторить") {
-                Task {
-                    await weatherService.fetchWeather()
+            HStack(spacing: 8) {
+                if weatherService.isLocationDenied {
+                    Button("Open Location Settings") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .buttonStyle(BorderedProminentButtonStyle())
                 }
+
+                Button("Retry") {
+                    Task {
+                        await weatherService.fetchWeather(force: true)
+                    }
+                }
+                .font(.system(size: 11, weight: .medium))
+                .buttonStyle(BorderedButtonStyle())
             }
-            .font(.system(size: 11, weight: .medium))
-            .buttonStyle(BorderedButtonStyle())
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 20)

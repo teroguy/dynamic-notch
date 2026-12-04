@@ -9,6 +9,9 @@ import Foundation
 import AppKit
 import Combine
 
+/// Playback state and transport commands are UI state: every conforming controller is
+/// main-actor isolated so `@Published` can never be mutated from a background task.
+@MainActor
 protocol MediaControllerProtocol: ObservableObject {
     var playbackStatePublisher: AnyPublisher<PlaybackState, Never> { get }
     var supportsVolumeControl: Bool { get }

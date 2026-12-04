@@ -34,6 +34,7 @@ struct MarqueeText: View {
     @State private var animate = false
     @State private var textSize: CGSize = .zero
     @State private var offset: CGFloat = 0
+    @State private var pendingStart: DispatchWorkItem?
     
     init(_ text: Binding<String>, font: Font = .body, nsFont: NSFont.TextStyle = .body, textColor: Color = .primary, backgroundColor: Color = .clear, minDuration: Double = 3.0, frameWidth: CGFloat = 200) {
         _text = text
@@ -63,8 +64,8 @@ struct MarqueeText: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .offset(x: self.animate ? offset : 0)
                 .animation(
-                    self.animate ?
-                        .linear(duration: Double(textSize.width / 30))
+                    (self.animate && textSize.width > 0) ?
+                        .linear(duration: Double(max(textSize.width, 1) / 30))
                         .delay(minDuration)
                         .repeatForever(autoreverses: false) : .none,
                     value: self.animate
@@ -72,16 +73,22 @@ struct MarqueeText: View {
                 .background(backgroundColor)
                 .modifier(MeasureSizeModifier())
                 .onPreferenceChange(SizePreferenceKey.self) { size in
+                    pendingStart?.cancel()
+                    pendingStart = nil
                     self.textSize = CGSize(width: size.width / 2, height: NSFont.preferredFont(forTextStyle: nsFont).pointSize)
                     self.animate = false
                     self.offset = 0
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.01){
+                    guard size.width > 0 else { return }
+                    // Keep the deferred start cancellable: an uncancelled asyncAfter
+                    // could restart the marquee for stale/empty text.
+                    let work = DispatchWorkItem {
                         if needsScrolling {
                             self.animate = true
                             self.offset = -(textSize.width + 10)
-                            
                         }
                     }
+                    pendingStart = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.01, execute: work)
                 }
             }
             .frame(width: frameWidth, alignment: .leading)

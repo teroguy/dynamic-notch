@@ -53,6 +53,14 @@ public final class AppVolumeMixerManager: ObservableObject {
     private var volumeStore: [String: Double] = [:]
     private var processObjects: [String: [AudioObjectID]] = [:]
     private var engines: [String: ProcessVolumeTapEngine] = [:]
+    /// Set once `stopAll()` runs during termination so late listeners/tasks can never
+    /// create a fresh tap that would outlive (and mute) the app.
+    private var isStopped = false
+    private var rebuildTasks: [String: Task<Void, Never>] = [:]
+    private var isScanning = false
+    private var pendingScan = false
+    private var pendingScanRetryPermission = false
+    private var scanGeneration = 0
     /// Process object IDs each live tap was built from. Chrome/Electron can spawn a
     /// new audio helper while a tap exists, so the set must be compared and the tap
     /// rebuilt when it changes.
@@ -97,10 +105,34 @@ public final class AppVolumeMixerManager: ObservableObject {
     /// when the user explicitly opens the Apps drawer after granting System Audio
     /// Recording, so a previously denied state is re-tested instead of staying locked.
     public func refreshApps(retryPermission: Bool = false) {
+        guard !isStopped else { return }
         if retryPermission {
             needsAudioCapturePermission = false
         }
-        let scan = scanAudioProcesses()
+        if isScanning {
+            pendingScan = true
+            pendingScanRetryPermission = pendingScanRetryPermission || retryPermission
+            return
+        }
+        isScanning = true
+        scanGeneration &+= 1
+        let generation = scanGeneration
+        AppScanQueues.scan.async { [weak self] in            let scan = AudioProcessScanner.scan()
+            Task { @MainActor in
+                guard let self, generation == self.scanGeneration, !self.isStopped else { return }
+                self.isScanning = false
+                self.applyScan(scan)
+                if self.pendingScan {
+                    let retry = self.pendingScanRetryPermission
+                    self.pendingScan = false
+                    self.pendingScanRetryPermission = false
+                    self.refreshApps(retryPermission: retry)
+                }
+            }
+        }
+    }
+
+    private func applyScan(_ scan: AppScanResult) {
         processObjects = scan.objects
 
         var appSet = scan.apps
@@ -136,109 +168,10 @@ public final class AppVolumeMixerManager: ObservableObject {
         reconcileTaps()
     }
 
-    /// One pass over CoreAudio's process object list, grouped by the responsible GUI app.
-    /// Chromium/Electron audio helpers report their own PID, so several process objects
-    /// can belong to the same bundle and all of them must feed one tap.
-    private func scanAudioProcesses() -> (
-        apps: [String: NSRunningApplication],
-        objects: [String: [AudioObjectID]]
-    ) {
-        var appSet: [String: NSRunningApplication] = [:]
-        var objects: [String: [AudioObjectID]] = [:]
-        let myBundleID = Bundle.main.bundleIdentifier ?? ""
-        let myPID = ProcessInfo.processInfo.processIdentifier
-
-        guard let objectIDs = CoreAudioProperty.audioObjectArray(
-            AudioObjectID(kAudioObjectSystemObject),
-            kAudioHardwarePropertyProcessObjectList
-        ) else {
-            return (appSet, objects)
-        }
-
-        for objectID in objectIDs {
-            var pid: pid_t = 0
-            guard CoreAudioProperty.get(objectID, kAudioProcessPropertyPID, into: &pid) == noErr,
-                  pid > 0,
-                  pid != myPID else { continue }
-
-            guard let app = responsibleApplication(for: pid),
-                  app.activationPolicy == .regular,
-                  let bundleID = app.bundleIdentifier,
-                  bundleID != myBundleID else { continue }
-
-            if isInternalHelper(bundleID: bundleID, name: app.localizedName) {
-                continue
-            }
-
-            appSet[bundleID] = app
-            if !(objects[bundleID]?.contains(objectID) ?? false) {
-                objects[bundleID, default: []].append(objectID)
-            }
-        }
-
-        return (appSet, objects)
-    }
-
-    private func responsibleApplication(for pid: pid_t) -> NSRunningApplication? {
-        if let app = NSRunningApplication(processIdentifier: pid),
-           app.activationPolicy == .regular {
-            return app
-        }
-
-        // Chromium/Electron audio services are spawned by the main UI process.
-        if let responsible = Self.responsiblePID(for: pid),
-           responsible > 0,
-           responsible != pid,
-           let app = NSRunningApplication(processIdentifier: responsible),
-           app.activationPolicy == .regular {
-            return app
-        }
-
-        // Fallback: walk the parent chain up to four hops.
-        var current = pid
-        for _ in 0..<4 {
-            guard let parent = parentPID(of: current), parent > 1 else { break }
-            current = parent
-            if let app = NSRunningApplication(processIdentifier: current),
-               app.activationPolicy == .regular {
-                return app
-            }
-        }
-        return nil
-    }
-
-    private func parentPID(of pid: pid_t) -> pid_t? {
-        var info = proc_bsdinfo()
-        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-        let result = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
-        guard result == size else { return nil }
-        return pid_t(info.pbi_ppid)
-    }
-
-    /// `responsibility_get_pid_responsible_for_pid` is available through libsystem;
-    /// resolve it dynamically so the app still links on older systems.
-    private static let responsiblePIDSymbol: (@convention(c) (pid_t) -> pid_t)? = {
-        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else {
-            return nil
-        }
-        return unsafeBitCast(symbol, to: (@convention(c) (pid_t) -> pid_t).self)
-    }()
-
-    private static func responsiblePID(for pid: pid_t) -> pid_t? {
-        responsiblePIDSymbol?(pid)
-    }
-
-    private func isInternalHelper(bundleID: String, name: String?) -> Bool {
-        let lowerBid = bundleID.lowercased()
-        let lowerName = (name ?? "").lowercased()
-        return lowerBid.contains("helper")
-            || lowerBid.contains("xpc")
-            || lowerName.contains("helper")
-    }
-
     // MARK: - Volume control
 
     public func setVolume(for item: AppVolumeItem, to val: Double) {
+        guard !isStopped else { return }
         let clamped = max(0.0, min(1.0, val))
         item.volume = clamped
         volumeStore[item.id] = clamped
@@ -262,6 +195,9 @@ public final class AppVolumeMixerManager: ObservableObject {
         }
         engines.removeAll()
         engineProcessObjects.removeAll()
+        // Stale attenuated entries for idle/closed apps would otherwise be re-tapped
+        // automatically by reconcileTaps().
+        volumeStore.removeAll()
 
         for app in apps {
             app.volume = 1.0
@@ -274,18 +210,22 @@ public final class AppVolumeMixerManager: ObservableObject {
 
     /// Called from `applicationWillTerminate` so no private muted tap outlives the app.
     public func stopAll() {
+        isStopped = true
+        for task in rebuildTasks.values { task.cancel() }
+        rebuildTasks.removeAll()
         for engine in engines.values {
             engine.destroy(synchronously: true)
         }
         engines.removeAll()
         engineProcessObjects.removeAll()
+        volumeStore.removeAll()
         removeListeners()
     }
 
     // MARK: - Tap lifecycle
 
     private func engine(for bundleID: String) -> ProcessVolumeTapEngine? {
-        guard #available(macOS 14.2, *) else { return nil }
+        guard #available(macOS 14.2, *), !isStopped else { return nil }
         if let existing = engines[bundleID] { return existing }
 
         let objectIDs = processObjectIDs(for: bundleID)
@@ -296,9 +236,11 @@ public final class AppVolumeMixerManager: ObservableObject {
             bundleID: bundleID,
             initialVolume: Float(volumeStore[bundleID] ?? 1.0)
         )
-        engine.onInvalidated = { [weak self] in
+        engine.onInvalidated = { [weak self, weak engine] in
             Task { @MainActor in
-                self?.rebuildEngine(for: bundleID)
+                guard let self, let engine, !self.isStopped,
+                      self.engines[bundleID] === engine else { return }
+                self.scheduleRebuild(for: bundleID)
             }
         }
         let status = engine.start(processObjectIDs: objectIDs, defaultOutputUID: outputUID)
@@ -320,21 +262,37 @@ public final class AppVolumeMixerManager: ObservableObject {
     }
 
     private nonisolated static func isAudioCapturePermissionError(_ status: OSStatus) -> Bool {
-        status == kAudioHardwareIllegalOperationError
-            || status == kAudioHardwareUnsupportedOperationError
-            || status == -66748
+        // Only a TCC denial (-66748) means the user must grant "System Audio
+        // Recording". Generic device/operation errors are transient and must not
+        // lock every slider behind the permission banner.
+        status == -66748
     }
 
     private func destroyEngine(for bundleID: String) {
+        rebuildTasks[bundleID]?.cancel()
+        rebuildTasks[bundleID] = nil
         engineProcessObjects.removeValue(forKey: bundleID)
         guard let engine = engines.removeValue(forKey: bundleID) else { return }
         engine.destroy()
     }
 
+    /// Coalesces repeated format notifications; rebuilding immediately on every
+    /// listener firing could thrash the tap while a Bluetooth route settles.
+    private func scheduleRebuild(for bundleID: String) {
+        guard !isStopped, engines[bundleID] != nil else { return }
+        rebuildTasks[bundleID]?.cancel()
+        rebuildTasks[bundleID] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard let self, !Task.isCancelled, !self.isStopped else { return }
+            self.rebuildTasks[bundleID] = nil
+            self.rebuildEngine(for: bundleID)
+        }
+    }
+
     /// A format/sample-rate change invalidates the tap. Rebuild it for the same app so
     /// Bluetooth HFP switches (48 kHz stereo -> 16 kHz mono) keep attenuating audio.
     private func rebuildEngine(for bundleID: String) {
-        guard #available(macOS 14.2, *) else { return }
+        guard #available(macOS 14.2, *), !isStopped else { return }
         destroyEngine(for: bundleID)
         guard !needsAudioCapturePermission else { return }
         guard let volume = volumeStore[bundleID], volume < 0.995 else { return }
@@ -342,13 +300,9 @@ public final class AppVolumeMixerManager: ObservableObject {
     }
 
     private func processObjectIDs(for bundleID: String) -> [AudioObjectID] {
-        if let ids = processObjects[bundleID], !ids.isEmpty {
-            return ids
-        }
-        // The drawer list may have been built before this app started playing.
-        let scan = scanAudioProcesses()
-        processObjects = scan.objects
-        return scan.objects[bundleID] ?? []
+        // Never run a CoreAudio/`proc_pidinfo` scan synchronously from a slider drag;
+        // the background refresh populates this map.
+        processObjects[bundleID] ?? []
     }
 
     private func defaultOutputDeviceUID() -> String? {
@@ -366,7 +320,7 @@ public final class AppVolumeMixerManager: ObservableObject {
     /// Rebuilds taps that no longer match the running audio processes. Apps dragged
     /// below unity are re-tapped automatically; quit apps release their endpoint.
     private func reconcileTaps() {
-        guard #available(macOS 14.2, *) else { return }
+        guard #available(macOS 14.2, *), !isStopped else { return }
 
         // Destroy taps for apps that stopped producing audio, and rebuild taps whose
         // backing process object list changed (new Chrome/Electron audio helper).
@@ -459,7 +413,7 @@ public final class AppVolumeMixerManager: ObservableObject {
     }
 
     private func handleDefaultOutputChanged() {
-        guard #available(macOS 14.2, *) else { return }
+        guard #available(macOS 14.2, *), !isStopped else { return }
         // Every aggregate is pinned to the old output device: rebuild from scratch.
         for engine in engines.values {
             engine.destroy()
@@ -477,5 +431,115 @@ public final class AppVolumeMixerManager: ObservableObject {
         processListRefreshWork = work
         // Process lists churn while audio starts/stops; coalesce the rebuild.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+}
+
+// MARK: - Background process scanning
+
+/// Immutable scan output; `NSRunningApplication` is documented thread-safe and the
+/// dictionaries are never mutated after the scan finishes.
+private struct AppScanResult: @unchecked Sendable {
+    let apps: [String: NSRunningApplication]
+    let objects: [String: [AudioObjectID]]
+}
+
+private enum AppScanQueues {
+    static let scan = DispatchQueue(
+        label: "com.theboringteam.boringnotch.volume-mixer.scan",
+        qos: .utility
+    )
+}
+
+/// Runs `proc_pidinfo` / `NSRunningApplication` work off the main actor. A slider drag
+/// used to trigger these syscalls synchronously 60–120 times per second.
+private enum AudioProcessScanner {
+    static func scan() -> AppScanResult {
+        var appSet: [String: NSRunningApplication] = [:]
+        var objects: [String: [AudioObjectID]] = [:]
+        let myBundleID = Bundle.main.bundleIdentifier ?? ""
+        let myPID = ProcessInfo.processInfo.processIdentifier
+
+        guard let objectIDs = CoreAudioProperty.audioObjectArray(
+            AudioObjectID(kAudioObjectSystemObject),
+            kAudioHardwarePropertyProcessObjectList
+        ) else {
+            return AppScanResult(apps: appSet, objects: objects)
+        }
+
+        for objectID in objectIDs {
+            var pid: pid_t = 0
+            guard CoreAudioProperty.get(objectID, kAudioProcessPropertyPID, into: &pid) == noErr,
+                  pid > 0,
+                  pid != myPID else { continue }
+
+            guard let app = responsibleApplication(for: pid),
+                  app.activationPolicy == .regular,
+                  let bundleID = app.bundleIdentifier,
+                  bundleID != myBundleID else { continue }
+
+            if isInternalHelper(bundleID: bundleID, name: app.localizedName) {
+                continue
+            }
+
+            appSet[bundleID] = app
+            if !(objects[bundleID]?.contains(objectID) ?? false) {
+                objects[bundleID, default: []].append(objectID)
+            }
+        }
+
+        return AppScanResult(apps: appSet, objects: objects)
+    }
+
+    private static func responsibleApplication(for pid: pid_t) -> NSRunningApplication? {
+        if let app = NSRunningApplication(processIdentifier: pid),
+           app.activationPolicy == .regular {
+            return app
+        }
+
+        if let responsible = responsiblePID(for: pid),
+           responsible > 0,
+           responsible != pid,
+           let app = NSRunningApplication(processIdentifier: responsible),
+           app.activationPolicy == .regular {
+            return app
+        }
+
+        var current = pid
+        for _ in 0..<4 {
+            guard let parent = parentPID(of: current), parent > 1 else { break }
+            current = parent
+            if let app = NSRunningApplication(processIdentifier: current),
+               app.activationPolicy == .regular {
+                return app
+            }
+        }
+        return nil
+    }
+
+    private static func parentPID(of pid: pid_t) -> pid_t? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        let result = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+        guard result == size else { return nil }
+        return pid_t(info.pbi_ppid)
+    }
+
+    private static let responsiblePIDSymbol: (@convention(c) (pid_t) -> pid_t)? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else {
+            return nil
+        }
+        return unsafeBitCast(symbol, to: (@convention(c) (pid_t) -> pid_t).self)
+    }()
+
+    private static func responsiblePID(for pid: pid_t) -> pid_t? {
+        responsiblePIDSymbol?(pid)
+    }
+
+    private static func isInternalHelper(bundleID: String, name: String?) -> Bool {
+        let lowerBid = bundleID.lowercased()
+        let lowerName = (name ?? "").lowercased()
+        return lowerBid.contains("helper")
+            || lowerBid.contains("xpc")
+            || lowerName.contains("helper")
     }
 }

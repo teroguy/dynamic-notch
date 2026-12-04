@@ -133,12 +133,14 @@ final class YouTubeMusicHTTPClient: ObservableObject {
 // MARK: - WebSocket Client
 actor YouTubeMusicWebSocketClient {
     private var task: URLSessionWebSocketTask?
+    private var listenTask: Task<Void, Never>?
+    private var isDisconnectingIntentionally = false
     private let session: URLSession
     private let onMessage: @Sendable (Data) async -> Void
     private let onDisconnect: @Sendable () async -> Void
-    
+
     var isConnected: Bool { task != nil }
-    
+
     init(
         onMessage: @escaping @Sendable (Data) async -> Void,
         onDisconnect: @escaping @Sendable () async -> Void,
@@ -148,32 +150,34 @@ actor YouTubeMusicWebSocketClient {
         self.onDisconnect = onDisconnect
         self.session = session
     }
-    
+
     func connect(to url: URL, with token: String) async throws {
         await disconnect()
-        
+        isDisconnectingIntentionally = false
+
         var request = URLRequest(url: url)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        
+
         let newTask = session.webSocketTask(with: request)
         task = newTask
         newTask.resume()
-        
-        Task { await listenForMessages() }
+
+        listenTask = Task { await listenForMessages(newTask) }
     }
-    
+
     func disconnect() async {
+        isDisconnectingIntentionally = true
+        listenTask?.cancel()
+        listenTask = nil
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
     }
-    
-    private func listenForMessages() async {
-        guard let currentTask = task else { return }
-        
-        while !Task.isCancelled && task != nil {
+
+    private func listenForMessages(_ currentTask: URLSessionWebSocketTask) async {
+        while !Task.isCancelled && task === currentTask {
             do {
                 let message = try await currentTask.receive()
-                
+
                 let data: Data
                 switch message {
                 case .data(let d):
@@ -183,13 +187,17 @@ actor YouTubeMusicWebSocketClient {
                 @unknown default:
                     continue
                 }
-                
+
                 await onMessage(data)
             } catch {
                 break
             }
         }
-        task = nil
+        // A newer connection may already own `task`; never clear it here.
+        if task === currentTask {
+            task = nil
+        }
+        guard !Task.isCancelled, !isDisconnectingIntentionally else { return }
         await onDisconnect()
     }
 }

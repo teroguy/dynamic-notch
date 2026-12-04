@@ -80,18 +80,20 @@ final class XPCHelperClient: NSObject, @unchecked Sendable {
         monitoringLock.lock()
         monitoringCount += 1
         let needsMonitor = monitoringTask == nil
-        monitoringLock.unlock()
-        guard needsMonitor else { return }
-
-        monitoringTask = Task.detached { [weak self] in
-            guard let self = self else { return }
-            while !Task.isCancelled {
-                _ = await self.isAccessibilityAuthorized()
-                do {
-                    try await Task.sleep(for: .seconds(interval))
-                } catch { break }
+        if needsMonitor {
+            // Assigned under the same lock readers use, so `isMonitoring` can never
+            // observe a task that is being replaced concurrently.
+            monitoringTask = Task.detached { [weak self] in
+                guard let self = self else { return }
+                while !Task.isCancelled {
+                    _ = await self.isAccessibilityAuthorized()
+                    do {
+                        try await Task.sleep(for: .seconds(interval))
+                    } catch { break }
+                }
             }
         }
+        monitoringLock.unlock()
     }
 
     /// Reference-counted: closing one settings pane must not stop the watch another pane still relies on.
@@ -107,6 +109,8 @@ final class XPCHelperClient: NSObject, @unchecked Sendable {
 
     // Expose whether the client is actively monitoring (useful for tests/debug)
     var isMonitoring: Bool {
+        monitoringLock.lock()
+        defer { monitoringLock.unlock() }
         return monitoringTask != nil
     }
     

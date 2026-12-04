@@ -58,24 +58,32 @@ enum CoreAudioProperty {
     }
 
     /// Reads an AudioObjectID array property (device list, process object list, …).
+    /// The list can change between the size query and the read; retry on a size
+    /// mismatch and trim trailing entries instead of returning stale zero IDs.
     static func audioObjectArray(
         _ objectID: AudioObjectID,
         _ selector: AudioObjectPropertySelector,
         scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
     ) -> [AudioObjectID]? {
         var address = address(selector, scope: scope)
-        var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(objectID, &address, 0, nil, &size) == noErr else {
-            return nil
-        }
-        guard size > 0 else { return [] }
+        let elementSize = MemoryLayout<AudioObjectID>.size
 
-        let count = Int(size) / MemoryLayout<AudioObjectID>.size
-        var values = [AudioObjectID](repeating: 0, count: count)
-        guard AudioObjectGetPropertyData(objectID, &address, 0, nil, &size, &values) == noErr else {
-            return nil
+        for _ in 0..<3 {
+            var size: UInt32 = 0
+            guard AudioObjectGetPropertyDataSize(objectID, &address, 0, nil, &size) == noErr else {
+                return nil
+            }
+            guard size > 0 else { return [] }
+
+            var values = [AudioObjectID](repeating: 0, count: Int(size) / elementSize)
+            let status = AudioObjectGetPropertyData(objectID, &address, 0, nil, &size, &values)
+            if status == noErr {
+                let count = min(values.count, Int(size) / elementSize)
+                return Array(values.prefix(count))
+            }
+            guard status == kAudioHardwareBadPropertySizeError else { return nil }
         }
-        return values
+        return nil
     }
 
     /// Reads a CFString-typed property (device UID, device name, tap UID, …).

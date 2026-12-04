@@ -60,6 +60,12 @@ public final class AudioOutputDeviceManager: ObservableObject {
     private var hasCompletedInitialScan = false
     private var lastNotifiedDefaultID: AudioDeviceID = 0
     private var previousBudsDeviceNames: Set<String> = []
+    private var defaultOutputListener: AudioObjectPropertyListenerBlock?
+    private var devicesListener: AudioObjectPropertyListenerBlock?
+    private let listenerQueue = DispatchQueue.main
+
+    /// Prefix used by `ProcessVolumeTapEngine` for its private aggregate devices.
+    static let tapAggregatePrefix = "Boring Notch Tap — "
 
     private init() {
         refreshDevices()
@@ -94,23 +100,20 @@ public final class AudioOutputDeviceManager: ObservableObject {
                 mElement: kAudioObjectPropertyElementMain
             )
             var streamSize: UInt32 = 0
-            AudioObjectGetPropertyDataSize(dev, &streamAddr, 0, nil, &streamSize)
-            guard streamSize > 0 else { continue }
+            guard AudioObjectGetPropertyDataSize(dev, &streamAddr, 0, nil, &streamSize) == noErr,
+                  streamSize >= UInt32(MemoryLayout<UInt32>.size) else { continue }
 
             // Input-only devices still report a stream size but expose zero output channels.
             // Inspect the buffer list instead of guessing from the device name.
             // `streamSize` covers a variable-length AudioBufferList (one AudioBuffer per
-            // stream), so allocate the full byte count — capacity: 1 overflows whenever a
-            // device exposes two or more output streams (aggregate/HDMI/audio interfaces).
+            // stream), so allocate the full byte count, and never less than the header.
+            let allocationSize = max(Int(streamSize), MemoryLayout<AudioBufferList>.size)
             let rawPointer = UnsafeMutableRawPointer.allocate(
-                byteCount: Int(streamSize),
+                byteCount: allocationSize,
                 alignment: MemoryLayout<AudioBufferList>.alignment
             )
             defer { rawPointer.deallocate() }
-            let bufferListPtr = rawPointer.bindMemory(
-                to: AudioBufferList.self,
-                capacity: 1
-            )
+            let bufferListPtr = rawPointer.assumingMemoryBound(to: AudioBufferList.self)
             guard AudioObjectGetPropertyData(dev, &streamAddr, 0, nil, &streamSize, bufferListPtr) == noErr
             else { continue }
             let channelCount = UnsafeMutableAudioBufferListPointer(bufferListPtr)
@@ -119,6 +122,21 @@ public final class AudioOutputDeviceManager: ObservableObject {
 
             // Device Name
             let name = CoreAudioProperty.string(dev, kAudioObjectPropertyName) ?? "Audio Device"
+
+            // Boring Notch's own private tap aggregates are visible to this process.
+            // They must never appear as selectable outputs.
+            if name.hasPrefix(Self.tapAggregatePrefix) { continue }
+
+            var isHidden: UInt32 = 0
+            if CoreAudioProperty.get(dev, kAudioDevicePropertyIsHidden, into: &isHidden) == noErr,
+               isHidden != 0 {
+                continue
+            }
+            var isAlive: UInt32 = 1
+            if CoreAudioProperty.get(dev, kAudioDevicePropertyDeviceIsAlive, into: &isAlive) == noErr,
+               isAlive == 0 {
+                continue
+            }
 
             // Transport Type
             var transport: UInt32 = 0
@@ -190,8 +208,13 @@ public final class AudioOutputDeviceManager: ObservableObject {
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &defaultAddr, DispatchQueue.main) { [weak self] _, _ in
+        let outputBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             self?.refreshDevices()
+        }
+        if AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &defaultAddr, listenerQueue, outputBlock
+        ) == noErr {
+            defaultOutputListener = outputBlock
         }
 
         var devAddr = AudioObjectPropertyAddress(
@@ -199,8 +222,41 @@ public final class AudioOutputDeviceManager: ObservableObject {
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &devAddr, DispatchQueue.main) { [weak self] _, _ in
+        let devicesBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             self?.refreshDevices()
+        }
+        if AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &devAddr, listenerQueue, devicesBlock
+        ) == noErr {
+            devicesListener = devicesBlock
+        }
+    }
+
+    /// Removes CoreAudio property listeners. Called on termination (and from `deinit`
+    /// as a safety net) so the system object never holds a dangling block.
+    func removeListeners() {
+        var defaultAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if let block = defaultOutputListener {
+            AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject), &defaultAddr, listenerQueue, block
+            )
+            defaultOutputListener = nil
+        }
+
+        var devAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if let block = devicesListener {
+            AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject), &devAddr, listenerQueue, block
+            )
+            devicesListener = nil
         }
     }
 }

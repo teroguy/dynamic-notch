@@ -71,14 +71,14 @@ struct ClosedNotchWingsView<LeftContent: View, RightContent: View>: View {
 @MainActor
 struct ContentView: View {
     @EnvironmentObject var vm: BoringViewModel
-    @ObservedObject var webcamManager = WebcamManager.shared
 
     @ObservedObject var coordinator = BoringViewCoordinator.shared
-    @ObservedObject var musicManager = MusicManager.shared
-    @ObservedObject var batteryModel = BatteryStatusViewModel.shared
-    @ObservedObject var brightnessManager = BrightnessManager.shared
-    @ObservedObject var volumeManager = VolumeManager.shared
-    @ObservedObject var agentManager = AgentManager.shared
+    /// Narrow proxies instead of the full managers: ContentView only needs two
+    /// playback flags and three agent-presence flags. Observing `MusicManager`/
+    /// `AgentManager` directly re-rendered the whole notch on every track,
+    /// album-art, lyric or session mutation.
+    @ObservedObject var musicPresence = MusicActivityPresence.shared
+    @ObservedObject var agentPresence = AgentPresence.shared
     @State private var hoverTask: Task<Void, Never>?
     @State private var isHovering: Bool = false
     @State private var anyDropDebounceTask: Task<Void, Never>?
@@ -87,14 +87,16 @@ struct ContentView: View {
     /// approval UIs never render at the same time.
     @State private var isNotchClosing = false
     @State private var notchCloseSettleTask: Task<Void, Never>?
+    // `@Default` (not a direct Defaults read) so toggling gesture settings updates
+    // the live scroll monitor immediately.
+    @Default(.enableGestures) private var enableGestures
+    @Default(.closeGestureEnabled) private var closeGestureEnabled
 
     @State private var gestureProgress: CGFloat = .zero
 
     @State private var haptics: Bool = false
 
     @Namespace var albumArtNamespace
-
-    @Default(.useMusicVisualizer) var useMusicVisualizer
 
     @Default(.showNotHumanFace) var showNotHumanFace
 
@@ -123,7 +125,7 @@ struct ContentView: View {
     /// gestures must not dismiss it before the user can act.
     private var hasPendingAgentAttention: Bool {
         coordinator.view(for: vm.screenUUID) == .agents
-            && agentManager.pendingApprovalCount > 0
+            && agentPresence.pendingApprovalCount > 0
     }
 
     private var computedChinWidth: CGFloat {
@@ -131,7 +133,7 @@ struct ContentView: View {
 
         // Urgent agent approvals beat the passive Buds connect banner.
         if vm.notchState == .closed && Defaults[.agentLiveActivityEnabled]
-            && agentManager.latestPendingSession != nil && !vm.hideOnClosed
+            && agentPresence.hasPendingApproval && !vm.hideOnClosed
         {
             chinWidth += NotchClosedGeometry.wingsContribution(for: vm.effectiveClosedNotchHeight)
         } else if coordinator.expandingView.type == .battery && coordinator.expandingView.show
@@ -144,23 +146,36 @@ struct ContentView: View {
         {
             chinWidth = 560
         } else if (!coordinator.expandingView.show || coordinator.expandingView.type == .music)
-            && vm.notchState == .closed && (musicManager.isPlaying || !musicManager.isPlayerIdle)
+            && vm.notchState == .closed && (musicPresence.isPlaying || !musicPresence.isPlayerIdle)
             && coordinator.musicLiveActivityEnabled && !vm.hideOnClosed
-            && agentManager.latestPendingSession == nil
+            && !agentPresence.hasPendingApproval
         {
             chinWidth += NotchClosedGeometry.wingsContribution(for: vm.effectiveClosedNotchHeight)
         } else if !coordinator.expandingView.show && vm.notchState == .closed
-            && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace]
+            && (!musicPresence.isPlaying && musicPresence.isPlayerIdle) && Defaults[.showNotHumanFace]
             && !vm.hideOnClosed
         {
             chinWidth += NotchClosedGeometry.wingsContribution(for: vm.effectiveClosedNotchHeight)
         } else if vm.notchState == .closed && Defaults[.agentLiveActivityEnabled]
-            && agentManager.hasActiveSessions && !vm.hideOnClosed
+            && agentPresence.hasActiveSessions && !vm.hideOnClosed
         {
             chinWidth += NotchClosedGeometry.wingsContribution(for: vm.effectiveClosedNotchHeight)
         }
 
         return chinWidth
+    }
+
+    /// The sneak peek wants its own intrinsic size independently of the notch
+    /// frame. Expressed as a boolean so the modifier never changes view type.
+    private var shouldFixSneakPeekSize: Bool {
+        (coordinator.sneakPeek.show
+            && coordinator.sneakPeek.type == .music
+            && vm.notchState == .closed
+            && !vm.hideOnClosed
+            && Defaults[.sneakPeekStyles] == .standard)
+            || (coordinator.sneakPeek.show
+                && coordinator.sneakPeek.type != .music
+                && vm.notchState == .closed)
     }
 
     var body: some View {
@@ -222,9 +237,12 @@ struct ContentView: View {
                         let openAnimation = Animation.spring(response: 0.42, dampingFraction: 0.8, blendDuration: 0)
                         let closeAnimation = Animation.spring(response: 0.45, dampingFraction: 1.0, blendDuration: 0)
                         
+                        // `gestureProgress` is animated exactly once, by the outer
+                        // `.animation(.smooth, value: gestureProgress)` after the
+                        // compositing group. A second copy here re-animated every
+                        // child on every 60–120 Hz pan event.
                         return view
                             .animation(vm.notchState == .open ? openAnimation : closeAnimation, value: vm.notchState)
-                            .animation(.smooth, value: gestureProgress)
                     }
                     .contentShape(Rectangle())
                     // Hover belongs to the notch itself, never to the outer VStack that
@@ -239,10 +257,10 @@ struct ContentView: View {
                             doOpen()
                         }
                     }
-                    .conditionalModifier(Defaults[.enableGestures]) { view in
+                    .conditionalModifier(enableGestures) { view in
                         // Both directions share one modifier so only a single NSEvent
                         // scroll monitor is installed per window.
-                        let directions: Set<PanDirection> = Defaults[.closeGestureEnabled]
+                        let directions: Set<PanDirection> = closeGestureEnabled
                             ? [.up, .down]
                             : [.down]
                         return view.panGesture(directions: directions) { direction, translation, phase in
@@ -397,7 +415,7 @@ struct ContentView: View {
                 // opens and until the close transition has settled.
                 if vm.notchState == .closed && !isNotchClosing
                     && Defaults[.agentLiveActivityEnabled]
-                    && agentManager.hasActiveSessions
+                    && agentPresence.hasActiveSessions
                 {
                     AgentChinNotificationView(onWillInteract: {
                         hoverTask?.cancel()
@@ -472,37 +490,17 @@ struct ContentView: View {
                 } else {
                     // Urgent agent approvals always win over passive banners.
                     if vm.notchState == .closed && Defaults[.agentLiveActivityEnabled]
-                        && agentManager.latestPendingSession != nil && !vm.hideOnClosed
+                        && agentPresence.hasPendingApproval && !vm.hideOnClosed
                     {
                         AgentLiveActivityView()
                             .frame(alignment: .center)
                     } else if coordinator.expandingView.type == .battery && coordinator.expandingView.show
                         && vm.notchState == .closed && Defaults[.showPowerStatusNotifications]
                     {
-                        HStack(spacing: 0) {
-                            HStack {
-                                Text(batteryModel.statusText)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.white)
-                            }
-
-                            Rectangle()
-                                .fill(.black)
-                                .frame(width: vm.closedNotchSize.width + 10)
-
-                            HStack {
-                                BoringBatteryView(
-                                    batteryWidth: 30,
-                                    isCharging: batteryModel.isCharging,
-                                    isInLowPowerMode: batteryModel.isInLowPowerMode,
-                                    isPluggedIn: batteryModel.isPluggedIn,
-                                    levelBattery: batteryModel.levelBattery,
-                                    isForNotification: true
-                                )
-                            }
-                            .frame(width: 76, alignment: .trailing)
-                        }
-                        .frame(height: vm.effectiveClosedNotchHeight, alignment: .center)
+                        BatteryClosedBannerView(
+                            closedNotchWidth: vm.closedNotchSize.width,
+                            effectiveHeight: vm.effectiveClosedNotchHeight
+                        )
                       } else if coordinator.expandingView.type == .buds
                           && coordinator.expandingView.show && vm.notchState == .closed
                           && Defaults[.budsShowConnectNotification] && !vm.hideOnClosed
@@ -511,16 +509,24 @@ struct ContentView: View {
                       } else if coordinator.sneakPeek.show && Defaults[.inlineHUD] && (coordinator.sneakPeek.type != .music) && (coordinator.sneakPeek.type != .battery) && vm.notchState == .closed {
                           InlineHUD(type: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, hoverAnimation: $isHovering, gestureProgress: $gestureProgress)
                               .transition(.opacity)
-                      } else if (!coordinator.expandingView.show || coordinator.expandingView.type == .music) && vm.notchState == .closed && (musicManager.isPlaying || !musicManager.isPlayerIdle) && coordinator.musicLiveActivityEnabled && !vm.hideOnClosed && agentManager.latestPendingSession == nil {
-                          MusicLiveActivity()
+                      } else if (!coordinator.expandingView.show || coordinator.expandingView.type == .music) && vm.notchState == .closed && (musicPresence.isPlaying || !musicPresence.isPlayerIdle) && coordinator.musicLiveActivityEnabled && !vm.hideOnClosed && !agentPresence.hasPendingApproval {
+                          MusicLiveActivityView(
+                              albumArtNamespace: albumArtNamespace,
+                              gestureProgress: gestureProgress,
+                              effectiveClosedNotchHeight: vm.effectiveClosedNotchHeight,
+                              closedNotchWidth: vm.closedNotchSize.width,
+                              isInlineExpanded: coordinator.expandingView.show
+                                  && coordinator.expandingView.type == .music
+                                  && Defaults[.sneakPeekStyles] == .inline
+                          )
                               .frame(alignment: .center)
                       } else if vm.notchState == .closed && Defaults[.agentLiveActivityEnabled]
-                          && agentManager.hasActiveSessions && !vm.hideOnClosed
+                          && agentPresence.hasActiveSessions && !vm.hideOnClosed
                           && !coordinator.expandingView.show
                       {
                           AgentLiveActivityView()
                               .frame(alignment: .center)
-                      } else if !coordinator.expandingView.show && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace] && !vm.hideOnClosed  {
+                      } else if !coordinator.expandingView.show && vm.notchState == .closed && (!musicPresence.isPlaying && musicPresence.isPlayerIdle) && Defaults[.showNotHumanFace] && !vm.hideOnClosed  {
                           BoringFaceAnimation()
                        } else if vm.notchState == .open {
                            BoringHeader()
@@ -556,23 +562,17 @@ struct ContentView: View {
                           // Old sneak peek music
                           else if coordinator.sneakPeek.type == .music {
                               if vm.notchState == .closed && !vm.hideOnClosed && Defaults[.sneakPeekStyles] == .standard {
-                                  HStack(alignment: .center) {
-                                      Image(systemName: "music.note")
-                                      GeometryReader { geo in
-                                          MarqueeText(.constant(musicManager.songTitle + " - " + musicManager.artistName),  textColor: Defaults[.playerColorTinting] ? Color(nsColor: musicManager.avgColor).ensureMinimumBrightness(factor: 0.6) : .gray, minDuration: 1, frameWidth: geo.size.width)
-                                      }
-                                  }
-                                  .foregroundStyle(.gray)
-                                  .padding(.bottom, 10)
+                                  MusicSneakPeekRowView()
                               }
                           }
                       }
                   }
               }
-              .conditionalModifier((coordinator.sneakPeek.show && (coordinator.sneakPeek.type == .music) && vm.notchState == .closed && !vm.hideOnClosed && Defaults[.sneakPeekStyles] == .standard) || (coordinator.sneakPeek.show && (coordinator.sneakPeek.type != .music) && (vm.notchState == .closed))) { view in
-                  view
-                      .fixedSize()
-              }
+              // Keep the sneak-peek layout pinned to its intrinsic size without
+              // switching the view's structural type on every toggle. The previous
+              // `conditionalModifier { $0.fixedSize() }` produced `_ConditionalContent`,
+              // so SwiftUI rebuilt every child inside `NotchLayout` on each change.
+              .fixedSize(horizontal: shouldFixSneakPeekSize, vertical: shouldFixSneakPeekSize)
               .zIndex(2)
             if vm.notchState == .open {
                 VStack(spacing: 0) {
@@ -611,102 +611,6 @@ struct ContentView: View {
             // can never slide under the physical notch.
             MinimalFaceFeatures()
                 .scaleEffect(0.66)
-        }
-    }
-
-    private var closedMusicAlbumArt: some View {
-        Image(nsImage: musicManager.albumArt)
-            .resizable()
-            .clipped()
-            .clipShape(
-                RoundedRectangle(
-                    cornerRadius: MusicPlayerImageSizes.cornerRadiusInset.closed)
-            )
-            .matchedGeometryEffect(id: "albumArt", in: albumArtNamespace)
-            .frame(
-                width: max(0, vm.effectiveClosedNotchHeight - 12),
-                height: max(0, vm.effectiveClosedNotchHeight - 12)
-            )
-    }
-
-    @ViewBuilder
-    private var closedMusicVisualizer: some View {
-        HStack {
-            if useMusicVisualizer {
-                Rectangle()
-                    .fill(
-                        Defaults[.coloredSpectrogram]
-                            ? Color(nsColor: musicManager.avgColor).gradient
-                            : Color.gray.gradient
-                    )
-                    .frame(width: 50, alignment: .center)
-                    .matchedGeometryEffect(id: "spectrum", in: albumArtNamespace)
-                    .mask {
-                        AudioSpectrumView(isPlaying: $musicManager.isPlaying)
-                            .frame(width: 16, height: 12)
-                    }
-            } else {
-                LottieAnimationContainer()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .frame(
-            width: max(
-                0,
-                vm.effectiveClosedNotchHeight - 12
-                    + gestureProgress / 2
-            ),
-            height: max(
-                0,
-                vm.effectiveClosedNotchHeight - 12
-            ),
-            alignment: .center
-        )
-    }
-
-    @ViewBuilder
-    func MusicLiveActivity() -> some View {
-        let isInlineExpanded = coordinator.expandingView.show
-            && coordinator.expandingView.type == .music
-            && Defaults[.sneakPeekStyles] == .inline
-
-        if isInlineExpanded {
-            HStack {
-                closedMusicAlbumArt
-
-                Rectangle()
-                    .fill(.black)
-                    .overlay(
-                        HStack(alignment: .top) {
-                            MarqueeText(
-                                .constant(musicManager.songTitle),
-                                textColor: Defaults[.coloredSpectrogram]
-                                    ? Color(nsColor: musicManager.avgColor) : Color.gray,
-                                minDuration: 0.4,
-                                frameWidth: 100
-                            )
-                            Spacer(minLength: vm.closedNotchSize.width)
-                            Text(musicManager.artistName)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .foregroundStyle(
-                                    Defaults[.coloredSpectrogram]
-                                        ? Color(nsColor: musicManager.avgColor)
-                                        : Color.gray
-                                )
-                        }
-                    )
-                    .frame(width: 380)
-
-                closedMusicVisualizer
-            }
-            .frame(height: vm.effectiveClosedNotchHeight, alignment: .center)
-        } else {
-            ClosedNotchWingsView {
-                closedMusicAlbumArt
-            } right: {
-                closedMusicVisualizer
-            }
         }
     }
 
@@ -810,8 +714,12 @@ struct ContentView: View {
             return
         }
 
-        withAnimation(animationSpring) {
-            gestureProgress = (translation / Defaults[.gestureSensitivity]) * 20
+        // Live gesture updates drive this at 60–120 Hz. Writing the value directly
+        // (the outer `.animation(.smooth, value:)` already smooths it) avoids
+        // re-running a spring transaction per event; sub-pixel jitter is dropped.
+        let progress = (translation / Defaults[.gestureSensitivity]) * 20
+        if abs(progress - gestureProgress) > 0.2 {
+            gestureProgress = progress
         }
 
         if translation > Defaults[.gestureSensitivity] {
@@ -834,13 +742,15 @@ struct ContentView: View {
             && !vm.isPlayerDrawerOpen
         else { return }
 
-        withAnimation(animationSpring) {
-            gestureProgress = (translation / Defaults[.gestureSensitivity]) * -20
-        }
-
         if phase == .ended {
             withAnimation(animationSpring) {
                 gestureProgress = .zero
+            }
+        } else {
+            // Same direct-update rationale as `handleDownGesture`.
+            let progress = (translation / Defaults[.gestureSensitivity]) * -20
+            if abs(progress - gestureProgress) > 0.2 {
+                gestureProgress = progress
             }
         }
 
@@ -858,26 +768,6 @@ struct ContentView: View {
             }
         }
     }
-}
-
-struct FullScreenDropDelegate: DropDelegate {
-    @Binding var isTargeted: Bool
-    let onDrop: () -> Void
-
-    func dropEntered(info _: DropInfo) {
-        isTargeted = true
-    }
-
-    func dropExited(info _: DropInfo) {
-        isTargeted = false
-    }
-
-    func performDrop(info _: DropInfo) -> Bool {
-        isTargeted = false
-        onDrop()
-        return true
-    }
-
 }
 
 struct GeneralDropTargetDelegate: DropDelegate {

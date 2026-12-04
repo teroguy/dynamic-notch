@@ -97,8 +97,7 @@ public final class AgentManager: ObservableObject {
             session.pendingPermission = nil
             session.pendingHookEventName = nil
             session.rawToolInput = nil
-            session.pendingConnection?.closeConnection()
-            session.pendingConnection = nil
+            session.closeAllPendingConnections()
 
         case "SessionEnd", "on_session_end":
             let isError = (raw["interrupted"] as? Bool == true) || (raw["reason"] as? String == "error")
@@ -107,8 +106,7 @@ public final class AgentManager: ObservableObject {
             session.pendingPermission = nil
             session.pendingHookEventName = nil
             session.rawToolInput = nil
-            session.pendingConnection?.closeConnection()
-            session.pendingConnection = nil
+            session.closeAllPendingConnections()
 
         case "PreInvocation", "pre_invocation":
             // Antigravity fires this before each model invocation. It is a lifecycle ping,
@@ -157,9 +155,6 @@ public final class AgentManager: ObservableObject {
     ) {
         let session = getOrCreateSession(id: sessionId, source: source, cwd: cwd)
         session.updatedAt = Date()
-        session.pendingConnection?.closeConnection()
-        session.pendingConnection = pendingConnection
-        session.pendingHookEventName = hookEventName
 
         let isQuestion = AgentPermissionRequest.questionToolNames.contains(toolName)
         var questions: [AgentQuestion]?
@@ -187,10 +182,28 @@ public final class AgentManager: ObservableObject {
             timestamp: Date()
         )
 
+        let targetStatus: AgentSessionStatus = isQuestion ? .waitingForAnswer : .waitingForApproval
+        let targetTool = isQuestion ? "Answering Question" : "Approval: \(toolName)"
+
+        if session.pendingConnection != nil || session.pendingPermission != nil {
+            session.pendingRequestQueue.append(PendingAgentRequest(
+                permission: permissionReq,
+                connection: pendingConnection,
+                hookEventName: hookEventName,
+                rawToolInput: toolInput,
+                status: targetStatus,
+                currentTool: targetTool
+            ))
+            updateCounts()
+            return
+        }
+
+        session.pendingConnection = pendingConnection
+        session.pendingHookEventName = hookEventName
         session.pendingPermission = permissionReq
         session.rawToolInput = toolInput
-        session.status = (isQuestion && questions?.isEmpty == false) ? .waitingForAnswer : .waitingForApproval
-        session.currentTool = isQuestion ? "Answering Question" : "Approval: \(toolName)"
+        session.status = targetStatus
+        session.currentTool = targetTool
 
         updateCounts()
         notifyUser(for: session)
@@ -234,27 +247,87 @@ public final class AgentManager: ObservableObject {
 
     public func answerQuestion(session: AgentSession, answers: [String: String]) {
         if let connection = session.pendingConnection {
-            // Preserve the original tool input (notably the questions array) and attach
-            // the user's selections. Both Claude Code hook schemas and Antigravity read
-            // this from `updatedInput`.
-            var updatedInput: [String: Any] = session.rawToolInput ?? [:]
-            updatedInput["answers"] = answers
+            let response: [String: Any]
+            if session.agentType == .antigravity {
+                // Antigravity's PreToolUse hook uses protojson (no `updatedInput` field)
+                // and `ask_question` only accepts `questions`. Returning `deny` with the
+                // formatted answers in `reason` prevents re-prompting in the CLI while
+                // delivering the user's answer back to the model.
+                let reason = formatAntigravityAnswerReason(for: session, answers: answers)
+                response = decisionResponse(
+                    session: session,
+                    behavior: "deny",
+                    reason: reason,
+                    updatedInput: nil
+                )
+            } else {
+                // Preserve the original tool input (notably the questions array) and attach
+                // the user's selections for Claude Code hook schemas.
+                var updatedInput: [String: Any] = session.rawToolInput ?? [:]
+                updatedInput["answers"] = answers
 
-            let response = decisionResponse(
-                session: session,
-                behavior: "allow",
-                reason: nil,
-                updatedInput: updatedInput
-            )
+                response = decisionResponse(
+                    session: session,
+                    behavior: "allow",
+                    reason: nil,
+                    updatedInput: updatedInput
+                )
+            }
             send(response, on: connection)
         }
 
         finalizePendingDecision(for: session, nextTool: "Thinking...")
     }
 
-    /// Clears every per-request field in one place so approve/deny/answerQuestion
-    /// cannot drift apart again.
+    private func formatAntigravityAnswerReason(
+        for session: AgentSession,
+        answers: [String: String]
+    ) -> String {
+        var lines: [String] = []
+        if let questions = session.pendingPermission?.questions, !questions.isEmpty {
+            var usedKeys = Set<String>()
+            for q in questions {
+                if let val = answers[q.question], !val.isEmpty {
+                    let label = q.header.isEmpty ? q.question : q.header
+                    lines.append("- \(label): \(val)")
+                    usedKeys.insert(q.question)
+                } else if !q.header.isEmpty, let val = answers[q.header], !val.isEmpty {
+                    lines.append("- \(q.header): \(val)")
+                    usedKeys.insert(q.header)
+                }
+            }
+            for (key, val) in answers.sorted(by: { $0.key < $1.key }) where !usedKeys.contains(key) && !val.isEmpty {
+                lines.append("- \(key): \(val)")
+            }
+        } else {
+            for (key, val) in answers.sorted(by: { $0.key < $1.key }) where !val.isEmpty {
+                lines.append("- \(key): \(val)")
+            }
+        }
+
+        if lines.isEmpty {
+            return "User answered in Boring Notch."
+        }
+        return "User answered in Boring Notch:\n" + lines.joined(separator: "\n")
+    }
+
+    /// Clears every per-request field in one place (or advances to the next queued
+    /// request) so approve/deny/answerQuestion cannot drift apart again.
     private func finalizePendingDecision(for session: AgentSession, nextTool: String?) {
+        if !session.pendingRequestQueue.isEmpty {
+            let next = session.pendingRequestQueue.removeFirst()
+            session.pendingPermission = next.permission
+            session.pendingConnection = next.connection
+            session.pendingHookEventName = next.hookEventName
+            session.rawToolInput = next.rawToolInput
+            session.status = next.status
+            session.currentTool = next.currentTool
+            session.updatedAt = Date()
+            updateCounts()
+            notifyUser(for: session)
+            return
+        }
+
         session.pendingPermission = nil
         session.pendingConnection = nil
         session.pendingHookEventName = nil
@@ -275,7 +348,6 @@ public final class AgentManager: ObservableObject {
         if session.agentType == .antigravity {
             var response: [String: Any] = ["decision": behavior]
             if let reason { response["reason"] = reason }
-            if let updatedInput { response["updatedInput"] = updatedInput }
             return response
         }
 
@@ -324,38 +396,46 @@ public final class AgentManager: ObservableObject {
         end tell
         """
 
-        var error: NSDictionary?
-        if let script = NSAppleScript(source: appleScript) {
-            script.executeAndReturnError(&error)
-        }
+        Task.detached(priority: .userInitiated) {
+            var error: NSDictionary?
+            if let script = NSAppleScript(source: appleScript) {
+                script.executeAndReturnError(&error)
+            }
 
-        if error != nil {
-            // Fallback: try NSWorkspace by app name
-            let ws = NSWorkspace.shared
-            if let running = ws.runningApplications.first(where: {
-                $0.localizedName?.localizedCaseInsensitiveContains(appName) == true
-            }) {
-                running.activate()
+            if error != nil {
+                await MainActor.run {
+                    // Fallback: try NSWorkspace by app name
+                    let ws = NSWorkspace.shared
+                    if let running = ws.runningApplications.first(where: {
+                        $0.localizedName?.localizedCaseInsensitiveContains(appName) == true
+                    }) {
+                        running.activate()
+                    }
+                }
             }
         }
     }
 
     public func removeSession(id: String) {
         if let index = sessions.firstIndex(where: { $0.id == id }) {
-            sessions[index].pendingConnection?.closeConnection()
+            sessions[index].closeAllPendingConnections()
             sessions.remove(at: index)
             updateCounts()
         }
     }
 
     public func clearCompletedSessions() {
+        for session in sessions
+        where session.status == .completed || session.status == .error || session.status == .idle {
+            session.closeAllPendingConnections()
+        }
         sessions.removeAll { $0.status == .completed || $0.status == .error || $0.status == .idle }
         updateCounts()
     }
 
     public func clearAllSessions() {
         for s in sessions {
-            s.pendingConnection?.closeConnection()
+            s.closeAllPendingConnections()
         }
         sessions.removeAll()
         updateCounts()
@@ -397,7 +477,7 @@ public final class AgentManager: ObservableObject {
             || eventName == "Stop"
             || cwdChanged
         if shouldRefreshBranch {
-            session.gitBranch = AgentSession.detectGitBranch(for: session.cwd)
+            session.refreshGitBranchAsync()
         }
     }
 

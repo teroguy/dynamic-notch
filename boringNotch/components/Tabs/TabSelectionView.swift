@@ -6,6 +6,7 @@
 //  Floating bottom navigation capsule bar matching [Image #28]-[Image #29].
 //
 
+import Defaults
 import SwiftUI
 
 struct TabModel: Identifiable, Equatable {
@@ -26,11 +27,17 @@ let tabs = [
 struct TabSelectionView: View {
     @EnvironmentObject var vm: BoringViewModel
     @ObservedObject var coordinator = BoringViewCoordinator.shared
+    @Default(.showCalendar) private var showCalendar
     @Namespace var animation
+
+    /// The Calendar tab is optional and controlled by Settings.
+    private var visibleTabs: [TabModel] {
+        tabs.filter { $0.view != .calendar || showCalendar }
+    }
 
     var body: some View {
         HStack(spacing: 4) {
-            ForEach(tabs) { tab in
+            ForEach(visibleTabs) { tab in
                 let isSelected = coordinator.view(for: vm.screenUUID) == tab.view
 
                 Button(action: {
